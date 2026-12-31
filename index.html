@@ -13,7 +13,12 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 .screen.on{display:flex}
 .screen>:first-child{margin-top:auto}.screen>:last-child{margin-bottom:auto}
 #menu{background:repeating-linear-gradient(45deg,#8a2df0 0 40px,#8124e6 40px 80px)}
-#sounds{background:#1a0833f2}
+#maps{background:repeating-linear-gradient(45deg,#3a1a6e 0 40px,#331761 40px 80px)}
+.sw:disabled{opacity:.18;cursor:not-allowed}
+#bFlip{right:22px;bottom:26px;width:104px;height:104px;font-size:46px;display:none}
+#progress{position:absolute;top:22px;left:30%;width:40%;height:6px;border-radius:3px;background:#fff6;display:none}
+#progress i{position:absolute;top:-5px;width:16px;height:16px;margin-left:-8px;border-radius:50%;border:2px solid #fff}
+#progress::after{content:'🏁';position:absolute;right:-24px;top:-9px}
 #lobby{background:linear-gradient(transparent 30%,#1a0833ee 55%)}
 #lobby>:first-child{margin-top:0}
 #pause,#result{background:#10041ddd}
@@ -57,7 +62,6 @@ select{padding:7px}
   <div class="card" id="slots"></div>
   <div class="row">
     <button class="btn go" id="start">Choose minigame ▶</button>
-    <button class="btn" id="soundBtn">🔊 My sounds</button>
     <button class="btn" id="full">⛶ Fullscreen</button>
     <button class="btn" id="leave" style="display:none">Leave room</button>
   </div>
@@ -71,24 +75,21 @@ select{padding:7px}
     <div class="row" id="codeRow" style="display:none"><span>Room code:</span><span id="code"></span><button class="btn" id="copy">Copy</button></div>
   </div>
   <div id="msg"></div>
+  <small id="soundInfo" style="opacity:.75"></small>
 </div>
 
 <div id="menu" class="screen">
   <h1>CHOOSE A MINIGAME</h1>
-  <label>Ghost Attack map <select id="map"><option value="0">Cemetery</option><option value="1">Egypt maze</option><option value="2">Haunted house</option><option value="3">Random</option></select></label>
   <div class="grid" id="games"></div>
   <div id="menuNote"></div>
   <button class="btn" id="toBack">◀ Lobby</button>
 </div>
 
-<div id="sounds" class="screen">
-  <h1>My sounds</h1>
-  <div class="card" id="soundList"></div>
-  <div class="row">
-    <label class="btn" style="background:#1fb53a;border-radius:10px;padding:10px 14px;font-weight:700">Upload several files<input type="file" id="many" multiple accept="audio/*,.mp3,.wav,.ogg,.m4a" hidden></label>
-    <button class="btn" id="soundBack">Done</button>
-  </div>
-  <div id="soundMsg" style="color:#ffe14a;text-align:center"></div>
+<div id="maps" class="screen">
+  <h1>👻 CHOOSE A MAP</h1>
+  <div class="grid" id="mapList"></div>
+  <div id="mapNote"></div>
+  <button class="btn" id="mapBack">◀ Minigames</button>
 </div>
 
 <div id="hud">
@@ -99,6 +100,8 @@ select{padding:7px}
   <div id="joy"><div id="knob"></div></div>
   <button class="hbtn" id="bPause">⏸</button>
   <button class="hbtn" id="bBack">↩</button>
+  <button class="hbtn" id="bFlip">⇅</button>
+  <div id="progress"></div>
 </div>
 
 <div id="pause" class="screen">
@@ -117,6 +120,9 @@ select{padding:7px}
 
 <script>
 'use strict';
+/* SOUNDS: leave '' if the audio files are in the same GitHub repo as this page (next to it or in "sounds/").
+   Otherwise paste the address of the folder on GitHub, e.g. 'https://github.com/yourname/yourrepo/tree/main/sounds' */
+const SOUND_BASE = '';
 const $ = id => document.getElementById(id);
 const COLORS = ['#ff3b30','#1ec8ff','#ffd21f','#8f9bb3','#3ddc4a','#ff4fc3','#9b5cff','#ff8c1a'];
 const HATS = ['Default','Cap','Pirate','Crown','Top hat','Cowboy','Viking','Party','Wizard','Headphones'];
@@ -201,10 +207,11 @@ function T(x,y,z, sx=1,sy=1,sz=1, ry=0,rx=0,rz=0) {
     yy*cx*sz, -xx*sz, cy*cx*sz, 0,
     x, y, z, 1]);
 }
-function viewProj(eye, yaw, pitch, aspect) {
+function viewProj(eye, yaw, pitch, aspect, roll=0) {
   const f = [Math.sin(yaw)*Math.cos(pitch), Math.sin(pitch), Math.cos(yaw)*Math.cos(pitch)];
   const r = [-Math.cos(yaw), 0, Math.sin(yaw)];
   const u = [r[1]*f[2]-r[2]*f[1], r[2]*f[0]-r[0]*f[2], r[0]*f[1]-r[1]*f[0]];
+  if (roll) { const c=Math.cos(roll), q=Math.sin(roll); for (let i=0;i<3;i++) { const a=r[i], b=u[i]; r[i]=a*c+b*q; u[i]=b*c-a*q; } }
   const dot = a => a[0]*eye[0]+a[1]*eye[1]+a[2]*eye[2];
   const V = new Float32Array([r[0],u[0],-f[0],0, r[1],u[1],-f[1],0, r[2],u[2],-f[2],0, -dot(r),-dot(u),dot(f),1]);
   // keep at least ~75 degrees horizontal view on portrait phones
@@ -445,24 +452,26 @@ function move(p, dx, dz, solids) {
 
 /* ================= State ================= */
 let roster = [0,1,2,3].map(i => ({name: i ? 'Bot '+i : 'You', color:i, hat:[0,1,2,0][i], trail:[2,1,5,6][i], human: i===0}));
-let mySlot = 0, mode = 'lobby', G = null, map = null, wins = [0,0,0,0], lastMap = -1;
+let gameSel = 'ghost', mapSel = 0, mySlot = 0, mode = 'lobby', G = null, map = null, wins = [0,0,0,0], lastMap = -1;
 let peer = null, isHost = false, isClient = false, conns = {}, hostConn = null;
 const me = {yaw:0, pitch:0};
 const parts = [];
 
 /* ================= Round ================= */
-function newRound(mapId, seed) {
+function newRound(mapId, seed, game='ghost') {
+  gameSel = game;
+  if (game==='dash') return newDash(seed);
   if (!map || map.id !== mapId) { if (map) gl.deleteBuffer(map.mesh.b); map = buildMap(mapId); }
   const R = rng(seed);
   const flashes = []; for (let t=4+R()*3; t<300; t+=4+R()*5) flashes.push(t);
   G = {
-    map: mapId, seed, t: -2, over: false, winner: -1, flashes, wait: 0,
+    game, map: mapId, seed, t: -2, over: false, winner: -1, flashes, wait: 0,
     ghost: {x:0, z:0, yaw:0},
     mazeN: 0, nextMaze: 4+R(), walls: mapId===1 ? makeMaze(seed) : [], mazeAt: -9, R,
     p: SPAWNS.map(([x,z]) => ({x, z, yaw:Math.atan2(-x,-z), dead:false, deadAt:0, bx:0, bz:0, step:0, emit:0, lx:x, lz:z, moving:0, path:[], think:0, tx:x, tz:z, nx:x, nz:z, nyaw:0}))
   };
   parts.length = 0;
-  stopGameSounds(); ghostShown = false; wasDead = []; lastFlash = -1;
+  stopGameSounds(); setupHud(); ghostShown = false; wasDead = []; lastFlash = -1;
   me.yaw = G.p[mySlot].yaw; me.pitch = -.05;
   mode = 'game'; paused = false; lookBack = false; show(null); goPlayed = false; overShown = false;
 }
@@ -472,12 +481,14 @@ function setMaze(n) {
   if (mode==='game') play('maze_shift');
 }
 function hostStart() {
-  let id = +$('map').value;
-  if (id === 3) { do id = Math.random()*3|0; while (id === lastMap); }
-  lastMap = id;
+  let id = mapSel;
+  if (gameSel==='ghost') {
+    if (id === 3) { do id = Math.random()*3|0; while (id === lastMap); }
+    lastMap = id;
+  }
   const seed = Math.random()*1e9|0;
-  sendAll({t:'start', map:id, seed, roster, wins});
-  newRound(id, seed);
+  sendAll({t:'start', game:gameSel, map:id, seed, roster, wins});
+  newRound(id, seed, gameSel);
 }
 
 /* bot navigation on a half-unit grid */
@@ -538,6 +549,7 @@ const ghostActive = () => G.t > 3.2;
 /* authoritative simulation (solo or host) */
 function simulate(dt) {
   if (G.over) return;
+  if (G.game==='dash') return simulateDash(dt);
   if (G.map===1 && G.t > G.nextMaze) { setMaze(G.mazeN+1); G.nextMaze += 4 + G.R(); }
   if (G.t < 0) return;
   const ghostSpeed = Math.min(3.3 + Math.max(0,G.t-8)*.045, 6.2);
@@ -578,6 +590,7 @@ let lookBack = false, paused = false, sens = 1;
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   keys[e.code] = true;
+  if (mode==='game' && G.game==='dash' && !paused && !e.repeat && ['Space','KeyW','KeyS','ArrowUp','ArrowDown'].includes(e.code)) { e.preventDefault(); flip(); }
   if (mode==='game' && (e.code==='Escape' || e.code==='KeyP')) setPause(!paused);
   if (e.code.startsWith('Arrow') && mode==='game') e.preventDefault();
 });
@@ -585,6 +598,7 @@ addEventListener('keyup', e => keys[e.code] = false);
 addEventListener('blur', () => { for (const k in keys) keys[k]=false; });
 cv.addEventListener('pointerdown', e => {
   if (mode !== 'game' || paused) return;
+  if (G.game==='dash') { if (e.pointerType==='mouse') flip(); return; }
   if (e.pointerType === 'mouse') { if (document.pointerLockElement !== cv && cv.requestPointerLock) { const r = cv.requestPointerLock(); if (r && r.catch) r.catch(()=>{}); } look.id=e.pointerId; look.x=e.clientX; look.y=e.clientY; return; }
   if (e.clientX < innerWidth/2 && joy.id===null) {
     joy.id=e.pointerId; joy.ox=e.clientX; joy.oy=e.clientY;
@@ -610,6 +624,7 @@ $('bBack').onpointerdown = () => lookBack = true;
 for (const ev of ['pointerup','pointercancel','pointerleave']) $('bBack').addEventListener(ev, () => lookBack = false);
 
 function control(dt) {
+  if (G.game==='dash') return;
   const p = G.p[mySlot];
   if (keys.ArrowLeft) me.yaw += 2.6*dt;
   if (keys.ArrowRight) me.yaw -= 2.6*dt;
@@ -626,7 +641,8 @@ function control(dt) {
 // name, label. A file called <name>.mp3 / .wav / .ogg / .m4a replaces the built-in sound.
 const SOUNDS = [['button_click','Button click'],['go','"GO" (minigame starts)'],['footstep','Player footsteps'],
   ['ghost_appear','Ghost appears / catches a player'],['wind','Wind (cemetery, loops)'],['ghost_noise','Ghost noise (random)'],
-  ['win','Player wins'],['maze_shift','Maze shifts'],['thunder','Thunder']];
+  ['win','Player wins'],['maze_shift','Maze shifts'],['thunder','Thunder'],
+  ['laser_off','Laser gone'],['flip','Player changes side'],['player_dead','Player dead'],['saw_hit','Player hits saw'],['boost','Player boosted']];
 let ac = null;
 const custom = {}, builtin = {}, playing = {};
 function audio() { if (!ac) try { ac = new (window.AudioContext||window.webkitAudioContext)(); } catch(e) {} return ac; }
@@ -634,7 +650,7 @@ function unlock() { if (audio() && ac.state!=='running') ac.resume(); }
 addEventListener('pointerdown', unlock); addEventListener('pointerup', unlock); addEventListener('keydown', unlock);
 function synth(name) {
   if (builtin[name]) return builtin[name];
-  const len = {button_click:.07,go:.45,footstep:.09,ghost_appear:1,wind:6,ghost_noise:1.6,win:1.1,maze_shift:.6,thunder:1.8}[name];
+  const len = {button_click:.07,go:.45,footstep:.09,ghost_appear:1,wind:6,ghost_noise:1.6,win:1.1,maze_shift:.6,thunder:1.8,laser_off:.5,flip:.18,player_dead:.6,saw_hit:.35,boost:.5}[name];
   const sr = ac.sampleRate, n = sr*len|0, buf = ac.createBuffer(1,n,sr), d = buf.getChannelData(0), R = rng(5);
   let low = 0, ph = 0;
   for (let i=0;i<n;i++) {
@@ -648,6 +664,11 @@ function synth(name) {
     else if (name==='ghost_noise') v = tone(330+Math.sin(t*11)*45-80*k)*Math.sin(k*3.14)*.16;
     else if (name==='win') v = tone([523,659,784,1047][Math.min(3,k*5|0)])*(1-k)*.25;
     else if (name==='maze_shift') { low += (noise-low)*.04; v = (low*1.4+tone(60)*.15)*Math.sin(k*3.14); }
+    else if (name==='laser_off') v = tone(1400-1200*k)*(1-k)*.18;
+    else if (name==='flip') v = tone(300+600*k)*(1-k)*.2;
+    else if (name==='player_dead') { low += (noise-low)*.15; v = (low*.7+tone(300-220*k)*.15)*(1-k); }
+    else if (name==='saw_hit') v = ((tone(1700)>0?.1:-.1)+noise*.15)*(1-k);
+    else if (name==='boost') v = tone(250+900*k*k)*Math.sin(k*3.14)*.25;
     else { low = low*.97 + noise*.12; v = low*(1-k)*.8; }
     d[i] = v;
   }
@@ -671,74 +692,46 @@ function updateSound(now) {
   if (p && !p.dead && !G.over && G.t>0 && p.moving>.5) {
     if (now > stepAt && !busy('footstep')) { play('footstep'); stepAt = now + 330; }
   } else stop('footstep');
-  if (mode!=='game' || paused || G.over) return;
+  if (mode!=='game' || paused || G.over || G.game==='dash') return;
   if (G.t>2 && !ghostShown) { ghostShown = true; play('ghost_appear'); noiseAt = G.t+4+Math.random()*5; }
   G.p.forEach((q,i) => { if (q.dead && !wasDead[i]) play('ghost_appear'); wasDead[i] = q.dead; });
   if (ghostShown && G.t>noiseAt) { if (!busy('ghost_noise')) play('ghost_noise'); noiseAt = G.t+6+Math.random()*7; }
 }
 function stopGameSounds() { SOUNDS.forEach(([n]) => { if (n!=='button_click') stop(n); }); }
 
-/* custom files: kept in this browser with IndexedDB */
-let db = null;
-const dbReady = new Promise(done => {
-  try {
-    const r = indexedDB.open('stickparty-sounds',1);
-    r.onupgradeneeded = () => r.result.createObjectStore('s');
-    r.onsuccess = () => { db = r.result; done(); }; r.onerror = () => done();
-  } catch(e) { done(); }
-});
-const store = () => db.transaction('s','readwrite').objectStore('s');
-async function decode(data) { return new Promise((ok,no) => audio().decodeAudioData(data.slice(0), ok, no)); }
-async function setSound(name, file) {
-  try {
-    const data = await file.arrayBuffer();
-    custom[name] = await decode(data);
-    await dbReady; if (db) try { store().put(data, name); } catch(e) {}
-    return true;
-  } catch(e) { return false; }
+/* audio files stored on GitHub */
+function soundFolders() {
+  if (SOUND_BASE) {
+    const m = SOUND_BASE.match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)(?:\/(?:tree|blob)\/([^/]+)\/?(.*))?$/);
+    const base = m ? `https://raw.githubusercontent.com/${m[1]}/${m[2].replace(/\.git$/,'')}/${m[3]||'main'}/${m[4]||''}` : SOUND_BASE;
+    return [base.replace(/\/*$/,'/')];
+  }
+  return location.protocol.startsWith('http') ? ['sounds/', ''] : [];
 }
-function clearSound(name) { stop(name); delete custom[name]; if (db) store().delete(name); drawSounds(); }
+async function fetchSound(name) {
+  for (const dir of soundFolders()) for (const ext of ['mp3','wav','ogg','m4a']) {
+    try {
+      const r = await fetch(`${dir}${name}.${ext}`);
+      if (!r.ok) continue;
+      const data = await r.arrayBuffer();
+      custom[name] = await new Promise((ok,no) => audio().decodeAudioData(data, ok, no));
+      return true;
+    } catch(e) {}
+  }
+  return false;
+}
 async function loadSounds() {
-  await dbReady;
-  for (const [name] of SOUNDS) {
-    let data = null;
-    if (db) data = await new Promise(ok => { const r = store().get(name); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); });
-    if (data) { try { custom[name] = await decode(data); continue; } catch(e) {} }
-    if (!location.protocol.startsWith('http')) continue;
-    for (const ext of ['mp3','wav','ogg','m4a']) {          // files shipped in a "sounds" folder
-      try { const r = await fetch(`sounds/${name}.${ext}`); if (r.ok) { custom[name] = await decode(await r.arrayBuffer()); break; } } catch(e) {}
-    }
-  }
+  const found = await Promise.all(SOUNDS.map(([n]) => fetchSound(n)));
+  const missing = SOUNDS.filter((x,i) => !found[i]).map(x => x[0]);
+  $('soundInfo').textContent = `🔊 ${SOUNDS.length-missing.length}/${SOUNDS.length} of your sounds loaded` + (missing.length && missing.length<SOUNDS.length ? ` · missing: ${missing.join(', ')}` : '');
 }
-function drawSounds() {
-  const list = $('soundList'); list.textContent = '';
-  for (const [name,label] of SOUNDS) {
-    const row = document.createElement('div'); row.className = 'row'; row.style.justifyContent = 'flex-start';
-    const t = document.createElement('div'); t.style.cssText = 'flex:1;min-width:160px';
-    t.innerHTML = `<b>${label}</b><br><small>${name}.mp3 · ${custom[name] ? '✅ yours' : 'built-in'}</small>`;
-    const pick = document.createElement('input'); pick.type = 'file'; pick.accept = 'audio/*,.mp3,.wav,.ogg,.m4a'; pick.hidden = true; pick.dataset.name = name;
-    pick.onchange = async () => { if (pick.files[0]) { const ok = await setSound(name, pick.files[0]); $('soundMsg').textContent = ok ? '' : 'Could not read that audio file.'; drawSounds(); } };
-    const mk = (text, fn) => { const b = document.createElement('button'); b.className = 'btn'; b.textContent = text; b.onclick = fn; return b; };
-    row.append(t, mk('Choose', () => pick.click()), mk('▶', () => { SOUNDS.forEach(([n]) => stop(n)); play(name); }), mk('✕', () => clearSound(name)), pick);
-    list.appendChild(row);
-  }
-}
-$('many').onchange = async e => {
-  const bad = []; let n = 0;
-  for (const f of e.target.files) {
-    const name = f.name.toLowerCase().replace(/\.[^.]+$/,'').trim().replace(/[ -]+/g,'_');
-    if (SOUNDS.some(x => x[0]===name) && await setSound(name, f)) n++; else bad.push(f.name);
-  }
-  $('soundMsg').textContent = `${n} sound(s) added.` + (bad.length ? ' Not used: ' + bad.join(', ') : '');
-  e.target.value = ''; drawSounds();
-};
-addEventListener('click', e => { if (e.target.closest('button') && !e.target.closest('#soundList,.hbtn:not(#bPause)')) play('button_click'); });
+addEventListener('click', e => { if (e.target.closest('button') && !e.target.closest('.hbtn:not(#bPause)')) play('button_click'); });
 loadSounds();
 
 /* ================= Drawing characters ================= */
-function figure(x,z,yaw,pl,step,moving,dead) {
+function figure(x,z,yaw,pl,step,moving,dead,base) {
   const col = dead ? [.02,.01,.04] : rgb(COLORS[pl.color]), e = dead ? 0 : .18;
-  let root = T(x,0,z,1,1,1,yaw);
+  let root = base || T(x,0,z,1,1,1,yaw);
   if (dead) root = mul(T(x,.14,z,1,1,1,yaw), mul(T(0,0,0,1,1,1,0,-Math.PI/2), T(0,-.1,0,1,1,.45)));
   const d = (sh, m, c=col, em=e) => drawBuf(UNIT[sh], mul(root,m), c, em);
   const sw = Math.sin(step)*.6*moving;
@@ -776,6 +769,11 @@ function ghost(x,z,yaw,color,time,alpha,sc=1) {
   }
   d('ball',T(0,1.1,.41,.1,.13,.05),[.05,.02,.12],1,Math.min(1,alpha*1.3));
 }
+function trailStyle(i) {
+  const tr = roster[i].trail, hue = (G.t*1.5)%1;
+  const rainbow = [0,2,4].map(k => clamp(Math.abs((hue*6+k)%6-3)-1,0,1));
+  return [null, [7,rgb(COLORS[roster[i].color])], [0,[[1,.9,.3],[.4,.9,1],[1,.5,.9]][Math.random()*3|0]], [1,[.45,.95,1]], [2,[1,.8,.15]], [7,rainbow], [3,[.95,.95,1]], [4,[1,.3,.55]], [5,[1,.35+Math.random()*.4,.05]], [6,[.7,.9,1]]][tr];
+}
 function emitTrail(p, i, dt) {
   const dx=p.x-p.lx, dz=p.z-p.lz, sp=Math.hypot(dx,dz)/Math.max(dt,.001);
   p.lx=p.x; p.lz=p.z;
@@ -784,9 +782,7 @@ function emitTrail(p, i, dt) {
   const tr = roster[i].trail;
   if (p.dead || !tr || sp<.6 || sp>30) return;
   p.emit -= dt; if (p.emit > 0) return; p.emit = .055;
-  const n = Math.hypot(dx,dz)||1, hue = (G.t*1.5)%1;
-  const rainbow = [0,2,4].map(k => clamp(Math.abs((hue*6+k)%6-3)-1,0,1));
-  const [tile,col] = [null, [7,rgb(COLORS[roster[i].color])], [0,[[1,.9,.3],[.4,.9,1],[1,.5,.9]][Math.random()*3|0]], [1,[.45,.95,1]], [2,[1,.8,.15]], [7,rainbow], [3,[.95,.95,1]], [4,[1,.3,.55]], [5,[1,.35+Math.random()*.4,.05]], [6,[.7,.9,1]]][tr];
+  const n = Math.hypot(dx,dz)||1, [tile,col] = trailStyle(i);
   parts.push({x:p.x-dx/n*.45+(Math.random()-.5)*.35, y:.25+Math.random()*.6, z:p.z-dz/n*.45+(Math.random()-.5)*.35, tile, col, life:1.1, vy: tr===8||tr===9 ? .7 : .08});
 }
 
@@ -804,6 +800,7 @@ function setLights(lp, lc, sp, sd) {
 }
 let lastFlash = -1;
 function render(time, dt) {
+  if ((mode==='game'||mode==='result') && G.game==='dash') return renderDash(time, dt);
   gl.viewport(0,0,cv.width,cv.height);
   g2.clearRect(0,0,fx.width,fx.height);
   const inGame = mode==='game' || mode==='result';
@@ -953,6 +950,7 @@ function render(time, dt) {
 /* ================= HUD ================= */
 let goPlayed = false, overShown = false, hudText = '';
 function updateHud() {
+  if (G.game==='dash') return dashHud();
   const p = G.p[mySlot], b = $('banner');
   let text = '', color = '#3dff5a';
   if (G.t < 0) { text = 'READY…'; color = '#ffe14a'; }
@@ -978,8 +976,9 @@ function updateHud() {
 function showResult() {
   mode = 'result'; paused = false; show('result');
   if (document.pointerLockElement) document.exitPointerLock();
-  $('winner').textContent = '🏆 ' + (G.winner===mySlot ? 'You win!' : roster[G.winner].name+' wins!');
-  $('winner').style.color = COLORS[roster[G.winner].color];
+  const w = G.winner;
+  $('winner').textContent = w<0 ? '💨 Nobody made it' : '🏆 ' + (w===mySlot ? 'You win!' : roster[w].name+' wins!');
+  $('winner').style.color = w<0 ? '#fff' : COLORS[roster[w].color];
   $('scores').textContent = '';
   roster.forEach((r,i) => { const d=document.createElement('div'); d.textContent=`${r.name}: ★ ${wins[i]}`; d.style.color=COLORS[r.color]; $('scores').appendChild(d); });
   $('again').style.display = $('toMenu').style.display = $('toLobby').style.display = isClient ? 'none' : '';
@@ -988,7 +987,7 @@ function showResult() {
 
 /* ================= Menus and lobby ================= */
 function show(id) {
-  for (const s of ['menu','lobby','sounds','pause','result']) $(s).classList.toggle('on', s===id);
+  for (const s of ['menu','maps','lobby','pause','result']) $(s).classList.toggle('on', s===id);
   $('hud').style.display = mode==='game' ? 'block' : 'none';
 }
 function setPause(v) {
@@ -996,12 +995,17 @@ function setPause(v) {
   if (v && document.pointerLockElement) document.exitPointerLock();
   for (const k in keys) keys[k]=false;
 }
-document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && mode==='game' && !paused && !G.over) setPause(true); });
-[['Ghost Attack','👻'],['Stickman Run','🏃'],['Tank Battle','🛡️'],['Race','🏎️'],['Soccer','⚽'],['Sea Battle','🏴‍☠️']].forEach(([n,icon],i) => {
-  const b = document.createElement('button'); b.className='tile'; b.disabled = i>0; if (!i) b.id = 'ghostTile';
-  b.innerHTML = `<b>${icon}</b>${n}${i?'<small>coming soon</small>':''}`;
-  if (!i) b.onclick = () => { if (!isClient) hostStart(); };
+document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && mode==='game' && G.game==='ghost' && !paused && !G.over) setPause(true); });
+[['Ghost Attack','👻','ghost'],['Gravity Dash','🎄','dash'],['Tank Battle','🛡️'],['Race','🏎️'],['Soccer','⚽'],['Sea Battle','🏴‍☠️']].forEach(([n,icon,game]) => {
+  const b = document.createElement('button'); b.className='tile'; b.disabled = !game; if (game) b.dataset.game = game;
+  b.innerHTML = `<b>${icon}</b>${n}${game?'':'<small>coming soon</small>'}`;
+  if (game) b.onclick = () => { if (isClient) return; gameSel = game; if (game==='ghost') goScreen('maps'); else hostStart(); };
   $('games').appendChild(b);
+});
+['⚰️ Cemetery','🏺 Egypt maze','🕯️ Haunted house','🎲 Random'].forEach((n,i) => {
+  const b = document.createElement('button'); b.className='tile'; b.dataset.map = i; b.textContent = n;
+  b.onclick = () => { if (isClient) return; gameSel = 'ghost'; mapSel = i; hostStart(); };
+  $('mapList').appendChild(b);
 });
 function drawLobby() {
   const box = $('slots'); box.textContent = '';
@@ -1010,7 +1014,7 @@ function drawLobby() {
     const n = document.createElement('span'); n.textContent = r.name + (i===mySlot ? ' ◀' : r.human ? ' 🌐' : ''); row.appendChild(n);
     COLORS.forEach((c,k) => {
       const b = document.createElement('button'); b.className='sw'+(k===r.color?' sel':''); b.style.background=c; b.setAttribute('aria-label','color '+k);
-      b.onclick = () => edit(i,'color',k); row.appendChild(b);
+      b.disabled = roster.some((o,j) => j!==i && o.color===k); b.onclick = () => edit(i,'color',k); row.appendChild(b);
     });
     for (const [key,list] of [['hat',HATS],['trail',TRAILS]]) {
       const s = document.createElement('select'); list.forEach((v,k) => s.add(new Option(v,k)));
@@ -1026,6 +1030,7 @@ function applyEdit(from, slot, key, val) {
   const r = roster[slot], max = {color:COLORS.length, hat:HATS.length, trail:TRAILS.length}[key];
   if (!r || !max || !Number.isInteger(val) || val<0 || val>=max) return;
   if (key!=='color' && r.human && slot!==from) return;
+  if (key==='color' && roster.some((o,i) => i!==slot && o.color===val)) return;
   r[key] = val;
 }
 function edit(slot,key,val) {
@@ -1036,8 +1041,9 @@ function syncLobby() { sendAll({t:'lobby', roster, wins}); if (mode==='lobby') d
 function goScreen(id) {
   stopGameSounds(); mode = id; paused = false; show(id);
   if (id==='lobby') drawLobby();
-  $('map').disabled = $('ghostTile').disabled = isClient; $('toBack').style.display = isClient ? 'none' : '';
-  $('menuNote').textContent = isClient ? 'The host is choosing…' : '';
+  document.querySelectorAll('.tile[data-game],.tile[data-map]').forEach(b => b.disabled = isClient);
+  $('toBack').style.display = $('mapBack').style.display = isClient ? 'none' : '';
+  $('menuNote').textContent = $('mapNote').textContent = isClient ? 'The host is choosing…' : '';
   sendAll({t:'screen', id}); if (isHost) syncLobby();
 }
 const say = t => $('msg').textContent = t;
@@ -1078,11 +1084,12 @@ async function host() {
         conns[slot] = c;
         const r = roster[slot]; r.human = true; r.name = cleanName(m.name) || 'P'+(slot+1);
         for (const k of ['color','hat','trail']) applyEdit(slot, slot, k, m[k]);
-        c.send({t:'welcome', slot}); syncLobby(); if (mode==='menu') c.send({t:'screen', id:'menu'});
+        c.send({t:'welcome', slot}); syncLobby(); if (mode==='menu' || mode==='maps') c.send({t:'screen', id:mode});
       }
       else if (slot<0) return;
       else if (m.t==='edit' && mode!=='game') { applyEdit(slot, m.slot, m.key, m.val); syncLobby(); }
-      else if (m.t==='pos' && mode==='game' && m.seed===G.seed) {
+      else if (m.t==='run' && mode==='game' && m.seed===G.seed) receiveRun(slot, m.r);
+      else if (m.t==='pos' && mode==='game' && m.seed===G.seed && G.game==='ghost') {
         const p = G.p[slot];
         // ignore positions sent before the client learned it had been caught
         if ([m.x,m.z,m.yaw].every(Number.isFinite) && m.dead===p.dead) { p.x=clamp(m.x,-W,W); p.z=clamp(m.z,-D,D); p.yaw=m.yaw; }
@@ -1114,9 +1121,10 @@ async function join() {
     if (m.t==='no') { clearTimeout(timer); fail(m.why); }
     else if (m.t==='welcome') { isClient = true; mySlot = m.slot; say('Joined! Waiting for the host.'); }
     else if (m.t==='lobby') { roster = m.roster; wins = m.wins; if (mode==='lobby') drawLobby(); }
-    else if (m.t==='screen') { if (m.id==='menu' || m.id==='lobby') goScreen(m.id); }
-    else if (m.t==='start') { roster = m.roster; wins = m.wins; newRound(m.map, m.seed); }
-    else if (m.t==='state' && G && m.seed===G.seed) {
+    else if (m.t==='screen') { if (['menu','maps','lobby'].includes(m.id)) goScreen(m.id); }
+    else if (m.t==='start') { roster = m.roster; wins = m.wins; newRound(m.map, m.seed, m.game); }
+    else if (m.t==='dash' && G && m.seed===G.seed) receiveDash(m);
+    else if (m.t==='state' && G && m.seed===G.seed && G.game==='ghost') {
       G.t = m.time; wins = m.wins; G.over = m.over; G.winner = m.winner;
       roster.forEach((r,i) => { r.human = m.humans[i]; r.name = m.names[i]; });
       if (m.mazeN !== G.mazeN) setMaze(m.mazeN);
@@ -1131,6 +1139,7 @@ async function join() {
 }
 function netTick() {
   if (mode!=='game' && mode!=='result') return;
+  if (G.game==='dash') return dashNet();
   if (isHost) sendAll({t:'state', seed:G.seed, time:G.t, over:G.over, winner:G.winner, wins, mazeN:G.mazeN,
     humans:roster.map(r=>r.human), names:roster.map(r=>r.name),
     g:[G.ghost.x,G.ghost.z,G.ghost.yaw], p:G.p.map(p=>[p.x,p.z,p.yaw,p.dead,p.deadAt,p.bx,p.bz])});
@@ -1144,8 +1153,7 @@ $('again').onclick = () => hostStart();
 $('toMenu').onclick = () => goScreen('menu');
 $('toLobby').onclick = () => goScreen('lobby');
 $('toBack').onclick = () => goScreen('lobby');
-$('soundBtn').onclick = () => { drawSounds(); $('soundMsg').textContent=''; show('sounds'); };
-$('soundBack').onclick = () => { stopGameSounds(); show(mode); };
+$('mapBack').onclick = () => goScreen('menu');
 $('leave').onclick = () => { closeNet(); say(''); goScreen('lobby'); };
 $('quit').onclick = () => { if (isHost||isClient) closeNet(); say(''); goScreen('lobby'); };
 $('resume').onclick = () => setPause(false);
@@ -1157,6 +1165,258 @@ $('joinBtn').onclick = join;
 $('copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText($('code').textContent).then(() => say('Code copied!'));
 $('name').onchange = () => { const n=cleanName($('name').value); if (isClient) return; roster[0].name = n || 'You'; syncLobby(); };
 
+/* ================= Gravity Dash ================= */
+const DASH = {len:262, H:5, h:.8, speed:9, fast:14};
+const LEVEL = {
+  floorPits: [[22,28],[76,84],[130,138],[184,198],[232,240]],
+  ceilPits:  [[40,46],[115,122],[160,166],[208,216]],
+  saws: [[56,1],[66,4],[104,2.5],[148,1],[157,4],[172,1],[224,1],[250,4],[255,1]].map(([z,y]) => ({z,y,r:.75})),
+  boosts: [[34,.8],[90,.8],[143,4.2],[201,4.2]].map(([z,y]) => ({z,y}))
+};
+const laneX = i => (1.5-i)*2.2;
+const inPit = (list,z,m) => list.some(([a,b]) => z>a-m && z<b+m);
+function stepRunner(r, dt, m=0) {
+  r.cd -= dt; r.boost -= dt; r.run += dt;
+  r.z += (r.boost>0 ? DASH.fast : DASH.speed)*dt;
+  r.vy = clamp(r.vy - 60*r.g*dt, -15, 15);
+  const py = r.y; r.y += r.vy*dt; r.ground = false;
+  if (r.y-DASH.h <= 0 && py-DASH.h >= -.35 && !inPit(LEVEL.floorPits,r.z,m)) { r.y = DASH.h; r.vy = 0; r.ground = true; }
+  if (r.y+DASH.h >= DASH.H && py+DASH.h <= DASH.H+.35 && !inPit(LEVEL.ceilPits,r.z,m)) { r.y = DASH.H-DASH.h; r.vy = 0; r.ground = true; }
+  if (r.y < -2.2 || r.y > DASH.H+2.2) return 'pit';
+  if (LEVEL.saws.some(w => Math.abs(w.z-r.z) < .35+m && Math.abs(w.y-r.y) < w.r+.5+m*.4)) return 'saw';
+  if (r.boost<=0 && LEVEL.boosts.some(b => Math.abs(b.z-r.z)<.9 && Math.abs(b.y-r.y)<1.2)) { r.boost = 1; return 'boost'; }
+  return '';
+}
+function doFlip(r) { if (r.cd>0) return false; r.g = -r.g; r.cd = .12; return true; }
+
+/* bots look ahead about 1.4 s and flip only when they need to */
+function botWantsFlip(r, margin) {
+  const seen = new Set();
+  const search = (s, depth) => {
+    if (depth===14 || s.z>=DASH.len) return true;
+    const key = [depth, s.y*4|0, s.g, Math.sign(s.vy), s.z*2|0].join();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    for (const f of [false,true]) {
+      const c = {...s};
+      if (f && !doFlip(c)) continue;
+      let ok = true;
+      for (let k=0;k<6 && ok;k++) { const e = stepRunner(c, 1/60, margin); if (e==='pit'||e==='saw' || (margin && (c.y < DASH.h-.15 || c.y > DASH.H-DASH.h+.15))) ok = false; }
+      if (ok && search(c, depth+1)) { if (depth===0) first = f; return true; }
+    }
+    return false;
+  };
+  let first = false;
+  return search({...r}, 0) ? first : null;
+}
+function newDash(seed) {
+  if (!map || map.id!=='dash') { if (map) gl.deleteBuffer(map.mesh.b); map = buildDashMap(); }
+  const R = rng(seed);
+  const hazards = [...LEVEL.floorPits, ...LEVEL.ceilPits].map(x => x[0]).concat(LEVEL.saws.map(w => w.z));
+  G = {game:'dash', map:'dash', seed, t:-2, over:false, winner:-1, endAt:0,
+    p: [0,1,2,3].map(i => ({z:0, y:DASH.h, vy:0, g:1, cd:0, boost:0, run:0, ground:true, dead:false, cause:'', fin:0, acc:0, think:0, roll:0, step:0, emit:0,
+      miss: hazards.filter(() => R()<.05)}))};
+  parts.length = 0;
+  mode = 'game'; paused = false; show(null); goPlayed = overShown = false; hudText = '';
+  stopGameSounds(); setupHud();
+  seenDead = [false,false,false,false];
+}
+function die(p, i, cause) {
+  p.dead = true; p.cause = cause;
+  const c = rgb(COLORS[roster[i].color]), y = clamp(p.y, .3, DASH.H-.3);
+  for (let k=0;k<28;k++) parts.push({x:laneX(i), y, z:p.z, vx:(Math.random()-.5)*3, vy:(Math.random()-.5)*3, vz:(Math.random()-.5)*3, tile:7, col:c, life:.5+Math.random()*.35, size:.35});
+}
+function flip() {
+  if (mode!=='game' || paused || G.over || G.t<0) return;
+  const p = G.p[mySlot];
+  if (!p.dead && !p.fin && doFlip(p)) play('flip');
+}
+function advance(p, i, dt) {            // own player and bots; fixed 1/60 s steps
+  p.acc += dt;
+  while (p.acc >= 1/60 && !p.dead && !p.fin) {
+    p.acc -= 1/60;
+    if (!roster[i].human) {
+      if (p.think++ % 6 === 0) {          // same 0.1 s rhythm the planner assumes
+        if (!p.miss.some(z => z-p.z>0 && z-p.z<5)) {
+          let f = botWantsFlip(p, .3); if (f===null) f = botWantsFlip(p, 0);
+          if (f) doFlip(p);
+        }
+      }
+    }
+    const e = stepRunner(p, 1/60);
+    if (e==='pit' || e==='saw') die(p, i, e);
+    else if (e==='boost' && i===mySlot) play('boost');
+    if (!p.dead && p.z>=DASH.len) p.fin = p.run;
+  }
+}
+function simulateDash(dt) {
+  if (G.t<0) return;
+  G.p.forEach((p,i) => { if (!roster[i].human) advance(p,i,dt); });
+  const done = G.p.map((p,i) => [p.fin,i]).filter(x => x[0]>0).sort((a,b) => a[0]-b[0]);
+  if (done.length && !G.endAt) G.endAt = G.t+.4;          // short wait for late network reports
+  if (done.length && G.t>=G.endAt) { G.over = true; G.winner = done[0][1]; wins[G.winner]++; }
+  else if (G.p.every(p => p.dead)) { G.over = true; G.winner = -1; }
+}
+/* online */
+const runState = p => [p.z,p.y,p.vy,p.g,p.boost,p.dead?1:0,p.cause,p.fin];
+function applyRun(i, a) {
+  const p = G.p[i];
+  if (!Array.isArray(a) || ![a[0],a[1],a[2],a[4],a[7]].every(Number.isFinite) || p.dead) return;
+  p.z=a[0]; p.y=a[1]; p.vy=a[2]; p.g=a[3]<0?-1:1; p.boost=a[4]; p.fin=a[7];
+  if (a[5]) die(p, i, a[6]==='saw'?'saw':'pit');
+}
+function receiveRun(slot, a) { if (G.game==='dash') applyRun(slot, a); }
+function receiveDash(m) {
+  if (G.game!=='dash') return;
+  G.t = m.time; G.over = m.over; G.winner = m.winner; wins = m.wins;
+  roster.forEach((r,i) => { r.human = m.humans[i]; r.name = m.names[i]; });
+  m.p.forEach((a,i) => { if (i!==mySlot) applyRun(i, a); });
+}
+function dashNet() {
+  if (isHost) sendAll({t:'dash', seed:G.seed, time:G.t, over:G.over, winner:G.winner, wins, humans:roster.map(r=>r.human), names:roster.map(r=>r.name), p:G.p.map(runState)});
+  else if (isClient && hostConn && hostConn.open) hostConn.send({t:'run', seed:G.seed, r:runState(G.p[mySlot])});
+}
+
+/* level mesh: snowy platforms, candy canes, pine trees, presents */
+function buildDashMap() {
+  const o = [], R = rng(2025);
+  const B = (x,y,z,w,h,d,c,e=0,ry=0) => bake(o,'box',T(x,y,z,w,h,d,ry),c,e);
+  const S = (sh,x,y,z,sx,sy,sz,c,e=0) => bake(o,sh,T(x,y,z,sx,sy,sz),c,e);
+  for (let i=0;i<4;i++) {
+    const x = laneX(i);
+    for (const [pits,top] of [[LEVEL.floorPits,0],[LEVEL.ceilPits,1]]) {
+      const edges = [-8, ...pits.flat(), DASH.len+14];
+      for (let k=0;k<edges.length;k+=2) for (let z=edges[k]; z<edges[k+1]; z+=3) {
+        const d = Math.min(3, edges[k+1]-z), y = top ? DASH.H : 0, out = top ? 1 : -1;
+        B(x, y+out*.06, z+d/2, 2, .12, d, R()<.5?'#f4f8ff':'#e6eefc', .25);
+        B(x, y+out*.32, z+d/2, 1.95, .4, d, R()<.5?'#7fb4f2':'#8cc0f8', .15);
+      }
+      for (const [a,b] of pits) for (const z of [a-.12, b+.12]) B(x, top?DASH.H:0, z, 2.02, .16, .25, '#ff3b4e', .7);   // pit edges
+    }
+  }
+  const cane = (x,z,h) => { for (let y=-1;y<h;y+=.6) S('cyl',x,y+.3,z,.28,.6,.28, Math.round((y+1)/.6)%2 ? '#e8202e' : '#ffffff', .3); S('ball',x,h,z,.3,.3,.3,'#e8202e',.3); };
+  for (let z=6; z<DASH.len; z+=16) for (const s of [-1,1]) cane(s*5.6, z, 5.5);
+  for (let i=0;i<170;i++) {
+    const s = R()<.5?-1:1, x = s*(9+R()*18), z = R()*(DASH.len+50)-10, h = 1+R()*.9;
+    S('cyl',x,-3,z,.3,2,.3,'#5a3720');
+    for (let k=0;k<3;k++) { S('cone',x,-1.4+k*1.2*h,z,(2-k*.5)*h,2*h,(2-k*.5)*h,'#1f7a45',.1); S('cone',x,-.65+k*1.2*h,z,(.9-k*.2)*h,.6*h,(.9-k*.2)*h,'#f4f8ff',.3); }
+  }
+  for (let z=10; z<DASH.len; z+=13) {
+    const x = (R()<.5?-1:1)*(6.5+R()*1.5), c = ['#d62839','#2a9d4a','#8a3ffc','#ffb703'][R()*4|0];
+    B(x,-3.4,z,1.2,1.2,1.2,c,.25); B(x,-3.4,z,1.25,1.25,.2,'#fff2b0',.4); B(x,-3.4,z,.2,1.25,1.25,'#fff2b0',.4);
+  }
+  B(0,-4.6,DASH.len/2,90,1,DASH.len+90,'#cfdcf5',.2);
+  for (let i=0;i<18;i++) for (let j=0;j<4;j++) B(-4.25+i*.5, 3.6+j*.4, DASH.len+.1, .5, .4, .1, (i+j)%2 ? '#111111' : '#ffffff', .6);
+  for (const s of [-1,1]) cane(s*4.6, DASH.len, 5.4);
+  for (let x=-4.4;x<4.5;x+=.8) B(x, .08, DASH.len, .4, .04, .8, '#111111', .5);
+  return {id:'dash', mesh:upload(o), solid:[], candles:[], windows:[]};
+}
+
+const flakes = [...Array(220)].map(() => [Math.random()*24-12, Math.random()*12, Math.random()*40]);
+let watch = 0;
+function renderDash(time, dt) {
+  const me_ = G.p[mySlot];
+  if (!me_.dead) watch = mySlot;
+  else if (G.p[watch].dead) { const best = G.p.map((p,i)=>i).filter(i=>!G.p[i].dead).sort((a,b)=>G.p[b].z-G.p[a].z)[0]; if (best!==undefined) watch = best; }
+  const v = G.p[watch];
+  G.p.forEach((p,i) => {
+    p.roll += ((p.g>0?0:Math.PI) - p.roll)*Math.min(1,dt*13);
+    if (!p.dead && !p.fin && G.t>0 && p.ground) p.step += dt*18;
+  });
+  gl.viewport(0,0,cv.width,cv.height); g2.clearRect(0,0,fx.width,fx.height);
+  const sky = [.09,.19,.4];
+  gl.clearColor(...sky,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.useProgram(main.p);
+  const eye = [laneX(watch), clamp(v.y + Math.cos(v.roll)*.55, -1.5, DASH.H+1.5), v.z-.25];
+  const cam = viewProj(eye, 0, 0, cv.width/cv.height, v.roll);
+  gl.uniformMatrix4fv(main.u('uVP'), false, cam.m);
+  gl.uniform3fv(main.u('uAmb'), [.62,.66,.8]); gl.uniform3fv(main.u('uSun'), [.4,.4,.35]); gl.uniform3fv(main.u('uSunDir'), [.35,.8,-.45]);
+  gl.uniform3fv(main.u('uFog'), sky); gl.uniform1f(main.u('uFogK'), .014); gl.uniform3fv(main.u('uEye'), eye);
+  setLights(new Float32Array(40), new Float32Array(30), new Float32Array(16), new Float32Array(12));
+  drawBuf(map.mesh, T(0,0,0));
+  const near = z => z > v.z-3 && z < v.z+65, glows = [], soft = [];
+  for (let i=0;i<4;i++) {
+    const x = laneX(i);
+    for (const w of LEVEL.saws) if (near(w.z)) {
+      const spin = time*9;
+      drawBuf(UNIT.cyl, T(x,w.y,w.z,w.r*.85,.12,w.r*.85,0,Math.PI/2), [.75,.8,.9], .35);
+      drawBuf(UNIT.cyl, T(x,w.y,w.z-.08,.18,.1,.18,0,Math.PI/2), [.85,.15,.2], .6);
+      for (let k=0;k<10;k++) { const a = spin+k*Math.PI/5; drawBuf(UNIT.cone, T(x+Math.cos(a)*w.r*.92, w.y+Math.sin(a)*w.r*.92, w.z, .15,.36,.07, 0,0,a-Math.PI/2+.4), [.92,.95,1], .5); }
+    }
+    for (const b of LEVEL.boosts) if (near(b.z)) {
+      for (let k=0;k<3;k++) {
+        const base = T(x,b.y,b.z+k*.55-.55,1,1,1,0,-.85), em = .6+.4*Math.sin(time*10-k*1.6);
+        for (const q of [-1,1]) drawBuf(UNIT.box, mul(base, T(q*.26,0,0,.18,.1,.78,-q*.75)), [1,.82,.1], em);
+      }
+      billboard(glows, cam, x,b.y,b.z, 1, 7, [1,.75,.2], .35);
+    }
+    const open = clamp(G.t/.25, 0, 1);              // laser gate
+    if (open<1) {
+      const w = (1-open)*(.14+.02*Math.sin(time*30+i));
+      drawBuf(UNIT.cyl, T(x,DASH.H/2,3,w,DASH.H,w), [1,.9,.25], 1);
+      for (let y=.3;y<DASH.H;y+=.5) billboard(glows, cam, x,y,3, .55*(1-open), 7, [1,.25,.35], .45);
+    }
+    if (G.t<.25) for (const y of [.2,DASH.H-.2]) drawBuf(UNIT.box, T(x,y,3,.55,.4,.4), [.5,.08,.1], .3);
+  }
+  G.p.forEach((p,i) => {
+    if (p.dead) return;
+    const x = laneX(i), moving = G.t>0 && !p.fin ? 1 : 0;
+    if (i!==watch && near(p.z)) figure(x,p.z,0,roster[i], p.ground?p.step:1.2, moving, false, T(x, p.y - .8*Math.cos(p.roll), p.z, 1,1,1, 0, 0, p.roll));
+    const tr = roster[i].trail;
+    p.emit -= dt;
+    if (tr && moving && p.emit<=0) { p.emit = .035; const [tile,col] = trailStyle(i); parts.push({x:x+(Math.random()-.5)*.3, y:p.y+(Math.random()-.5)*.5, z:p.z-.5, tile, col, life:.9}); }
+  });
+  for (let k=parts.length-1;k>=0;k--) {
+    const q = parts[k]; q.life -= dt;
+    if (q.life<=0) { parts.splice(k,1); continue; }
+    q.x += (q.vx||0)*dt; q.y += (q.vy||0)*dt; q.z += (q.vz||0)*dt;
+    if (q.size) { q.size += dt*1.6; billboard(soft, cam, q.x,q.y,q.z, q.size, q.tile, q.col, Math.min(.75,q.life*1.4)); }
+    else billboard(soft, cam, q.x,q.y,q.z, .07+.1*q.life, q.tile, q.col, Math.min(1,q.life*1.6));
+  }
+  for (const f of flakes) {
+    const y = ((f[1]-time*1.1)%12+12)%12 - 3, z = eye[2] + ((f[2]-eye[2])%40+40)%40 + .5;
+    billboard(soft, cam, f[0], y, z, .045, 7, [1,1,1], .9);
+  }
+  gl.enable(gl.BLEND); gl.depthMask(false);
+  drawQuads(soft, false, cam.m); drawQuads(glows, true, cam.m);
+  gl.depthMask(true);
+}
+
+let seenDead = [];
+function dashHud() {
+  const p = G.p[mySlot], b = $('banner');
+  let text = '', color = '#3dff5a';
+  if (G.t<0) { text = 'READY…'; color = '#ffe14a'; }
+  else if (G.t<1.1) { text = 'GO'; if (!goPlayed) { goPlayed = true; play('go'); play('laser_off'); } }
+  else if (G.over) { text = G.winner<0 ? 'Nobody made it' : G.winner===mySlot ? 'YOU WIN!' : roster[G.winner].name+' wins!'; color = G.winner<0 ? '#fff' : COLORS[roster[G.winner].color]; }
+  else if (p.fin) text = 'FINISH!';
+  else if (p.dead) { text = G.p[watch].dead ? "You're out" : 'Watching '+roster[watch].name; color = '#fff'; }
+  b.textContent !== text && (b.textContent = text);
+  b.style.color = color; b.style.fontSize = p.dead && !G.over ? '22px' : '';
+  G.p.forEach((q,i) => { if (q.dead && !seenDead[i]) { seenDead[i] = true; if (q.cause==='saw') play('saw_hit'); play('player_dead'); } });
+  if (p.dead || p.fin || G.t<0 || !p.ground || paused || G.over) stop('footstep');
+  else if (performance.now()>stepAt && !busy('footstep')) { play('footstep'); stepAt = performance.now()+240; }
+  [...$('progress').children].forEach((d,i) => { d.style.left = clamp(G.p[i].z/DASH.len,0,1)*100+'%'; d.style.background = COLORS[roster[i].color]; d.style.opacity = G.p[i].dead ? .25 : 1; d.style.zIndex = i===mySlot ? 2 : 1; });
+  const key = roster.map((r,i) => r.name+r.color+G.p[i].dead+wins[i]).join();
+  if (key!==hudText) {
+    hudText = key; $('top').textContent = '';
+    roster.forEach((r,i) => { const d=document.createElement('div'); d.textContent = `${G.p[i].dead?'💨':'🏃'} ${r.name}${i===mySlot&&r.name!=='You'?' (you)':''}  ★${wins[i]}`; d.style.color=COLORS[r.color]; $('top').appendChild(d); });
+  }
+  $('tint').style.boxShadow = '';
+  $('hint').textContent = G.t<6 ? (matchMedia('(pointer:coarse)').matches ? 'Tap ⇅ to flip gravity' : 'Space or click to flip gravity') : '';
+  if (G.over && !overShown) { overShown = true; stop('footstep'); if (G.winner>=0) play('win'); setTimeout(() => { if (mode==='game' && G.over) showResult(); }, 2500); }
+}
+function setupHud() {
+  const dash = G.game==='dash', col = COLORS[roster[mySlot].color];
+  $('bFlip').style.display = dash ? 'block' : 'none'; $('bBack').style.display = dash ? 'none' : '';
+  $('bFlip').style.background = col; $('progress').style.display = dash ? 'block' : 'none';
+  $('progress').innerHTML = '<i></i><i></i><i></i><i></i>';
+  $('knob').style.background = col; $('joy').style.borderColor = col;
+  $('joy').style.display = 'none'; joy.id = null; joy.x = joy.y = 0;
+  $('banner').style.fontSize = '';
+}
+$('bFlip').addEventListener('pointerdown', e => { e.preventDefault(); flip(); });
+
 /* ================= Main loop ================= */
 let last = performance.now();
 function frame(now) {
@@ -1166,12 +1426,18 @@ function frame(now) {
     if (!(solo && paused)) {
       G.t += dt;
       control(dt);
-      if (isClient) {                      // smooth what the host sends
+      if (G.game==='dash') {
+        if (G.t>0 && !G.over) {
+          const me_ = G.p[mySlot]; advance(me_, mySlot, dt);
+          G.p.forEach((q,i) => { if (i!==mySlot && !q.dead && !q.fin && (isClient || roster[i].human)) stepRunner(q, dt); });
+        }
+        if (!isClient) simulate(dt);
+      } else if (isClient) {                      // smooth what the host sends
         const k = Math.min(1, dt*15);
         G.p.forEach((p,i) => { if (i===mySlot) return; p.x+=(p.nx-p.x)*k; p.z+=(p.nz-p.z)*k; p.yaw=p.nyaw; });
         const g = G.ghost; if (g.nx!==undefined) { g.x+=(g.nx-g.x)*k; g.z+=(g.nz-g.z)*k; }
       } else simulate(dt);
-      if (G.map===1) for (const b of G.walls) if (!G.p[mySlot].dead) pushOut(G.p[mySlot], b, .42);
+      if (G.game==='ghost' && G.map===1) for (const b of G.walls) if (!G.p[mySlot].dead) pushOut(G.p[mySlot], b, .42);
     }
     if (mode==='game') updateHud();
   }
