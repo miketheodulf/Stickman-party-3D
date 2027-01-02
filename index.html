@@ -95,6 +95,7 @@ select{padding:7px}
 
 <div id="menu" class="screen">
   <h1>CHOOSE A MINIGAME</h1>
+  <button class="btn go" id="advBtn" style="background:#e8761a">🌋 Adventure mode</button>
   <div class="grid" id="games"></div>
   <div id="menuNote"></div>
   <button class="btn" id="toBack">◀ Lobby</button>
@@ -485,6 +486,7 @@ function newRound(mapId, seed, game='ghost') {
   if (game==='soccer') return newSoccer(mapId, seed);
   if (game==='boat') return newBoat(mapId, seed);
   if (game==='blast') return newBlast(mapId, seed);
+  if (game==='adv') return newAdv(mapId, seed);
   if (!map || map.id !== mapId) { if (map) gl.deleteBuffer(map.mesh.b); map = buildMap(mapId); }
   const R = rng(seed);
   const flashes = []; for (let t=4+R()*3; t<300; t+=4+R()*5) flashes.push(t);
@@ -512,7 +514,8 @@ function hostStart() {
     lastMap = id;
   }
   const seed = Math.random()*1e9|0;
-  sendAll({t:'start', game:gameSel, map:id, seed, roster, wins});
+  inAdv = false;
+  sendAll({t:'start', game:gameSel, map:id, seed, roster, wins, adv:gameSel==='adv'});
   newRound(id, seed, gameSel);
 }
 
@@ -574,11 +577,13 @@ const ghostActive = () => G.t > 3.2;
 /* authoritative simulation (solo or host) */
 function simulate(dt) {
   if (G.over) return;
+  if (G.advLimit && G.t>G.advLimit && G.game!=='adv') { G.over = true; G.winner = rankMini()[0]; return; }   // a stuck minigame cannot stall the adventure
   if (G.game==='dash') return simulateDash(dt);
   if (G.game==='tank') return simulateTank(dt);
   if (G.game==='soccer') return simulateSoccer(dt);
   if (G.game==='boat') return simulateBoat(dt);
   if (G.game==='blast') return simulateBlast(dt);
+  if (G.game==='adv') return simulateAdv(dt);
   if (G.map===1 && G.t > G.nextMaze) { setMaze(G.mazeN+1); G.nextMaze += 4 + G.R(); }
   if (G.t < 0) return;
   const ghostSpeed = Math.min(3.3 + Math.max(0,G.t-8)*.045, 6.2);
@@ -630,6 +635,7 @@ addEventListener('keyup', e => { keys[e.code] = false; if (e.code==='Space') fir
 addEventListener('blur', () => { for (const k in keys) keys[k]=false; fire.ids.clear(); });
 cv.addEventListener('pointerdown', e => {
   if (mode !== 'game' || paused) return;
+  if (G.game==='adv') return advPointerDown(e);
   if (G.game==='dash') { if (e.pointerType==='mouse') flip(); return; }
   if (G.game==='race' && e.pointerType==='mouse') return;
   if (G.game==='blast' && e.pointerType==='mouse') {          // first click grabs the mouse, later clicks shoot
@@ -664,7 +670,7 @@ function release(e) {
 }
 addEventListener('pointerup', release); addEventListener('pointercancel', release);
 for (const t of ['pointerup','pointercancel']) addEventListener(t, e => fireRelease(e.pointerId));
-$('bBack').onpointerdown = () => { if (G.game==='soccer') G.ballCam = !G.ballCam; else lookBack = true; };
+$('bBack').onpointerdown = () => { if (G.game==='adv') G.overview = !G.overview; else if (G.game==='soccer') G.ballCam = !G.ballCam; else lookBack = true; };
 for (const ev of ['pointerup','pointercancel','pointerleave']) $('bBack').addEventListener(ev, () => lookBack = false);
 
 function control(dt) {
@@ -674,6 +680,7 @@ function control(dt) {
   if (G.game==='soccer') return controlSoccer(dt);
   if (G.game==='boat') return controlBoat(dt);
   if (G.game==='blast') return controlBlast(dt);
+  if (G.game==='adv') return controlAdv(dt);
   const p = G.p[mySlot];
   if (keys.ArrowLeft) me.yaw += 2.6*dt;
   if (keys.ArrowRight) me.yaw -= 2.6*dt;
@@ -698,7 +705,8 @@ const SOUNDS = [['button_click','Button click'],['go','"GO" (minigame starts)'],
   ['whistle','Kick-off whistle'],['whistle_end','Full-time whistle'],['water_move','Moving in water (loops)'],['ball_hit','Ball hit'],['crowd','Stadium crowd (loops)'],['cheer','Goal cheer'],
   ['stretch','Ballista stretch'],['release','Ballista release'],['wreck','Boat wrecked'],['sink','Sinking'],['splash','Mine splash'],['fuse','Cannon fuse'],
   ['ammo_pick','Ammo picked up'],['bounce','Rocket bounces'],['boom','Rocket explodes'],['health','Health picked up'],['countdown','TNT countdown tick'],
-  ['mummy_snore','Mummy snores'],['mummy_scream','Mummy wakes screaming'],['mummy_spin','Mummy spins (loops)'],['mummy_dizzy','Mummy is dizzy'],['ice_break','Ice shatters'],['fan','Fan spinning (loops)'],['spawn','Objects appear']];
+  ['mummy_snore','Mummy snores'],['mummy_scream','Mummy wakes screaming'],['mummy_spin','Mummy spins (loops)'],['mummy_dizzy','Mummy is dizzy'],['ice_break','Ice shatters'],['fan','Fan spinning (loops)'],['spawn','Objects appear'],
+  ['dice_roll','Dice rolling (loops)'],['dice_reveal','Dice number shown'],['step_light','Step lights up'],['keys','Keys gained or lost'],['trap_set','Trap step activated'],['chest_open','Chest opens'],['punch','Punch'],['punch_miss','Punch misses']];
 let ac = null;
 const custom = {}, builtin = {}, playing = {};
 function audio() { if (!ac) try { ac = new (window.AudioContext||window.webkitAudioContext)(); } catch(e) {} return ac; }
@@ -706,7 +714,7 @@ function unlock() { if (audio() && ac.state!=='running') ac.resume(); }
 addEventListener('pointerdown', unlock); addEventListener('pointerup', unlock); addEventListener('keydown', unlock);
 function synth(name) {
   if (builtin[name]) return builtin[name];
-  const len = {button_click:.07,go:.45,footstep:.09,ghost_appear:1,wind:6,ghost_noise:1.6,win:1.1,maze_shift:.6,thunder:1.8,laser_off:.5,flip:.18,player_dead:.6,saw_hit:.35,boost:.5,tank_idle:1,tank_rotate:.5,tank_move:.8,tank_shoot:.35,explosion:.7,plane:4,muzzle_upgrade:.5,tank_shrink:.5,shield:.6,respawn:.7,car_rev:3,car_sleigh:.8,drift:.5,car_crash:.3,lap:.5,seagull:.9,ocean:6,whistle:.6,whistle_end:1.4,water_move:1,ball_hit:.2,crowd:5,cheer:2.5,stretch:1.2,release:.35,wreck:.7,sink:1,splash:.6,fuse:.9,ammo_pick:.3,bounce:.15,boom:.5,health:.45,countdown:.25,mummy_snore:2,mummy_scream:1.3,mummy_spin:1,mummy_dizzy:1.6,ice_break:.7,fan:2,spawn:.6}[name];
+  const len = {button_click:.07,go:.45,footstep:.09,ghost_appear:1,wind:6,ghost_noise:1.6,win:1.1,maze_shift:.6,thunder:1.8,laser_off:.5,flip:.18,player_dead:.6,saw_hit:.35,boost:.5,tank_idle:1,tank_rotate:.5,tank_move:.8,tank_shoot:.35,explosion:.7,plane:4,muzzle_upgrade:.5,tank_shrink:.5,shield:.6,respawn:.7,car_rev:3,car_sleigh:.8,drift:.5,car_crash:.3,lap:.5,seagull:.9,ocean:6,whistle:.6,whistle_end:1.4,water_move:1,ball_hit:.2,crowd:5,cheer:2.5,stretch:1.2,release:.35,wreck:.7,sink:1,splash:.6,fuse:.9,ammo_pick:.3,bounce:.15,boom:.5,health:.45,countdown:.25,mummy_snore:2,mummy_scream:1.3,mummy_spin:1,mummy_dizzy:1.6,ice_break:.7,fan:2,spawn:.6,dice_roll:1,dice_reveal:.5,step_light:.14,keys:.5,trap_set:.6,chest_open:1.4,punch:.22,punch_miss:.2}[name];
   const sr = ac.sampleRate, n = sr*len|0, buf = ac.createBuffer(1,n,sr), d = buf.getChannelData(0), R = rng(5);
   let low = 0, ph = 0;
   for (let i=0;i<n;i++) {
@@ -766,6 +774,14 @@ function synth(name) {
     else if (name==='ice_break') { low += (noise-low)*.6; v = ((noise-low)*.6+tone(2600-1800*k)*.12)*(1-k)*(Math.sin(t*90)>0?1:.4); }
     else if (name==='fan') { low += (noise-low)*.04; v = (low*.8+tone(55)*.05)*(.7+.3*Math.sin(t*31.416)); }
     else if (name==='spawn') v = tone(200+800*k)*Math.sin(k*3.14)*.18;
+    else if (name==='dice_roll') v = ((t*11)%1<.16 ? noise*.35+tone(420)*.15 : 0);
+    else if (name==='dice_reveal') v = tone(k<.35?660:k<.65?880:1320)*(1-k)*.25;
+    else if (name==='step_light') v = tone(880+500*k)*(1-k)*.16;
+    else if (name==='keys') v = (tone(1800+((t*18|0)%3)*420)*.13+noise*.03)*(1-k);
+    else if (name==='trap_set') v = (tone(220+((k*6|0)%2)*200)>0?.09:-.09)*(1-k);
+    else if (name==='chest_open') v = (tone([392,523,659,784,1047][Math.min(4,k*7|0)])*.22+noise*.02*(1-k))*Math.min(1,(1-k)*2);
+    else if (name==='punch') { low += (noise-low)*.2; v = (low+tone(140-90*k)*.5)*(1-k)*(1-k); }
+    else if (name==='punch_miss') { low += (noise-low)*.5; v = (noise-low)*.16*Math.sin(k*3.14); }
     else { low = low*.97 + noise*.12; v = low*(1-k)*.8; }
     d[i] = v;
   }
@@ -787,7 +803,7 @@ let stepAt = 0, noiseAt = 8, ghostShown = false, wasDead = [];
 function updateSound(now) {
   const inGame = mode==='game' || mode==='result';
   if (inGame && map.id===0 && !paused) { if (!busy('wind')) play('wind', true); } else stop('wind');
-  const p = mode==='game' && !paused && G.p[mySlot];
+  const p = mode==='game' && !paused && G.p && G.p[mySlot];
   if (p && !p.dead && !G.over && G.t>0 && p.moving>.5) {
     if (now > stepAt && !busy('footstep')) { play('footstep'); stepAt = now + 330; }
   } else stop('footstep');
@@ -905,6 +921,7 @@ function render(time, dt) {
   if ((mode==='game'||mode==='result') && G.game==='soccer') return renderSoccer(time, dt);
   if ((mode==='game'||mode==='result') && G.game==='boat') return renderBoat(time, dt);
   if ((mode==='game'||mode==='result') && G.game==='blast') return renderBlast(time, dt);
+  if ((mode==='game'||mode==='result') && G.game==='adv') return renderAdv(time, dt);
   gl.viewport(0,0,cv.width,cv.height);
   g2.clearRect(0,0,fx.width,fx.height);
   const inGame = mode==='game' || mode==='result';
@@ -1062,6 +1079,7 @@ function updateHud() {
   if (G.game==='soccer') return soccerHud();
   if (G.game==='boat') return boatHud();
   if (G.game==='blast') return blastHud();
+  if (G.game==='adv') return advHud();
   const p = G.p[mySlot], b = $('banner');
   let text = '', color = '#3dff5a';
   if (G.t < 0) { text = 'READY…'; color = '#ffe14a'; }
@@ -1085,6 +1103,7 @@ function updateHud() {
   }
 }
 function showResult() {
+  if (inAdv && G.game!=='adv') { if (!isClient) advReturn(); return; }     // minigame inside an adventure
   mode = 'result'; paused = false; show('result');
   if (document.pointerLockElement) document.exitPointerLock();
   const w = G.winner;
@@ -1097,6 +1116,7 @@ function showResult() {
   }
   if (G.game==='tank' && G.winTeam>=0) { $('winner').textContent = '🏆 '+TEAMNAME[G.winTeam]+' team wins!'; $('winner').style.color = TEAM[G.winTeam]; }
   else if (G.game!=='dash' && G.game!=='soccer' && w<0) $('winner').textContent = 'Draw!';
+  if (G.game==='adv') $('winner').textContent = '🏆 ' + (w===mySlot ? 'You win' : roster[w].name+' wins') + ' the adventure!';
   $('scores').textContent = '';
   if (G.game==='race') {
     standings().forEach((i,n) => { const d=document.createElement('div'); d.textContent=`${n+1}. ${roster[i].name}  ${G.p[i].fin?G.p[i].fin.toFixed(1)+' s':'did not finish'}  ★${wins[i]}`; d.style.color=COLORS[roster[i].color]; $('scores').appendChild(d); });
@@ -1104,6 +1124,8 @@ function showResult() {
   if (G.game==='boat' && G.map===0) {
     if (G.winner<0) { $('winner').textContent = "🤝 It's a tie!"; $('winner').style.color = '#fff'; }
     [0,1,2,3].sort((a,b) => G.score[b]-G.score[a]).forEach(i => { const d=document.createElement('div'); d.textContent=`${roster[i].name}: ${G.score[i]} points  ★${wins[i]}`; d.style.color=COLORS[roster[i].color]; $('scores').appendChild(d); });
+  } else if (G.game==='adv') {
+    [0,1,2,3].sort((a,b) => G.A.pl[b].trophies-G.A.pl[a].trophies || G.A.pl[b].keys-G.A.pl[a].keys).forEach(i => { const p=G.A.pl[i], d=document.createElement('div'); d.textContent=`${roster[i].name}:  🏆 ${p.trophies}   🔑 ${p.keys}`; d.style.color=COLORS[roster[i].color]; $('scores').appendChild(d); });
   } else if (G.game!=='race') roster.forEach((r,i) => { const d=document.createElement('div'); d.textContent=`${r.name}: ★ ${wins[i]}`; d.style.color=COLORS[r.color]; $('scores').appendChild(d); });
   $('again').style.display = $('toMenu').style.display = $('toLobby').style.display = isClient ? 'none' : '';
   $('waitHost').style.display = isClient ? '' : 'none';
@@ -1126,14 +1148,14 @@ document.addEventListener('pointerlockchange', () => { if (!document.pointerLock
   if (game) b.onclick = () => { if (isClient) return; gameSel = game; if (game==='dash') hostStart(); else goScreen('maps'); };
   $('games').appendChild(b);
 });
-const MAPS = {blast:['☢️ Toxic bunker','🔺 Sleeping pharaoh','❄️ Frozen yard','🎲 Random'],
+const MAPS = {adv:['🏆 1 trophy','🏆🏆 2 trophies','🏆🏆🏆 3 trophies'], blast:['☢️ Toxic bunker','🔺 Sleeping pharaoh','❄️ Frozen yard','🎲 Random'],
   ghost:['⚰️ Cemetery','🏺 Egypt maze','🕯️ Haunted house','🎲 Random'],
   boat:['🏹 Ballista islands','💣 Mine waters','🎲 Random'],
   soccer:['🏟️ Stadium','🏊 Swimming pool','🎲 Random'],
   race:['🌳 Meadow ring','🏜️ Desert jump','🏝️ Twin islands','🎲 Random'],
   tank:['🌴 Desert yard','🏙️ Downtown','🚁 Helipad base','🏡 Forest cabin','🚩 Flag fort (2 vs 2)','🎲 Random']};
 function drawMaps() {
-  $('mapList').textContent = ''; $('mapTitle').textContent = {blast:'🚀 ROCKET RUMBLE', boat:'🏴‍☠️ SPLASH SIEGE', soccer:'⚽ SOCCER', tank:'🛡️ TANK TUMBLE', race:'🏎️ TURBO TUMBLE', ghost:'👻 GHOST ATTACK'}[gameSel]+': CHOOSE A MAP';
+  $('mapList').textContent = ''; $('mapTitle').textContent = {adv:'🌋 ADVENTURE', blast:'🚀 ROCKET RUMBLE', boat:'🏴‍☠️ SPLASH SIEGE', soccer:'⚽ SOCCER', tank:'🛡️ TANK TUMBLE', race:'🏎️ TURBO TUMBLE', ghost:'👻 GHOST ATTACK'}[gameSel]+(gameSel==='adv' ? ': HOW MANY TROPHIES TO WIN?' : ': CHOOSE A MAP');
   MAPS[gameSel].forEach((n,i) => {
     const b = document.createElement('button'); b.className='tile'; b.dataset.map = i; b.textContent = n; b.disabled = isClient;
     b.onclick = () => { if (isClient) return; mapSel = i; hostStart(); };
@@ -1172,11 +1194,12 @@ function edit(slot,key,val) {
 }
 function syncLobby() { sendAll({t:'lobby', roster, wins}); if (mode==='lobby') drawLobby(); }
 function goScreen(id) {
+  inAdv = false; $('joy').style.display = 'none';
   stopGameSounds(); mode = id; paused = false; show(id);
   if (id==='lobby') drawLobby();
   if (id==='maps') { if (!MAPS[gameSel]) gameSel = 'ghost'; drawMaps(); }
   document.querySelectorAll('.tile[data-game],.tile[data-map]').forEach(b => b.disabled = isClient);
-  $('toBack').style.display = $('mapBack').style.display = isClient ? 'none' : '';
+  $('toBack').style.display = $('mapBack').style.display = $('advBtn').style.display = isClient ? 'none' : '';
   $('menuNote').textContent = $('mapNote').textContent = isClient ? 'The host is choosing…' : '';
   sendAll({t:'screen', id, game:gameSel}); if (isHost) syncLobby();
 }
@@ -1226,6 +1249,7 @@ async function host() {
       else if (m.t==='mover' && mode==='game' && m.seed===G.seed) { if (!roster[slot].away) receiveMover(slot, m); }
       else if (m.t==='helm' && mode==='game' && m.seed===G.seed) { if (!roster[slot].away) receiveHelm(slot, m); }
       else if (m.t==='gun' && mode==='game' && m.seed===G.seed) { if (!roster[slot].away) receiveGun(slot, m); }
+      else if (m.t==='advact' && mode==='game' && m.seed===G.seed && G.game==='adv') { if (!roster[slot].away) advAct(slot, m.act, m.n); }
       else if (m.t==='sit') { roster[slot].away = true; if (G && G.p) G.p[slot].drive = false; }
       else if (m.t==='drive' && mode==='game' && m.seed===G.seed) { if (!roster[slot].away) receiveDrive(slot, m); }
       else if (m.t==='edit' && mode!=='game') { applyEdit(slot, m.slot, m.key, m.val); syncLobby(); }
@@ -1263,13 +1287,14 @@ async function join() {
     else if (m.t==='welcome') { isClient = true; mySlot = m.slot; say('Joined! Waiting for the host.'); }
     else if (m.t==='lobby') { roster = m.roster; wins = m.wins; if (mode==='lobby') drawLobby(); }
     else if (m.t==='screen') { if (['menu','maps','lobby'].includes(m.id)) { if (MAPS[m.game]) gameSel = m.game; goScreen(m.id); } }
-    else if (m.t==='start') { roster = m.roster; wins = m.wins; newRound(m.map, m.seed, m.game); }
+    else if (m.t==='start') { roster = m.roster; wins = m.wins; inAdv = !!m.adv && m.game!=='adv'; if (m.game==='adv') ADV = null; newRound(m.map, m.seed, m.game); }
     else if (m.t==='dash' && G && m.seed===G.seed) receiveDash(m);
     else if (m.t==='tank' && G && m.seed===G.seed) receiveTank(m);
     else if (m.t==='race' && G && m.seed===G.seed) receiveRace(m);
     else if (m.t==='soccer' && G && m.seed===G.seed) receiveSoccer(m);
     else if (m.t==='boat' && G && m.seed===G.seed) receiveBoat(m);
     else if (m.t==='blast' && G && m.seed===G.seed) receiveBlast(m);
+    else if (m.t==='adv' && G && m.seed===G.seed) receiveAdv(m);
     else if (m.t==='state' && G && m.seed===G.seed && G.game==='ghost') {
       G.t = m.time; wins = m.wins; G.over = m.over; G.winner = m.winner;
       roster.forEach((r,i) => { r.human = m.humans[i]; r.name = m.names[i]; });
@@ -1291,6 +1316,7 @@ function netTick() {
   if (G.game==='soccer') return soccerNet();
   if (G.game==='boat') return boatNet();
   if (G.game==='blast') return blastNet();
+  if (G.game==='adv') return advNet();
   if (isHost) sendAll({t:'state', seed:G.seed, time:G.t, over:G.over, winner:G.winner, wins, mazeN:G.mazeN,
     humans:roster.map(r=>r.human), names:roster.map(r=>r.name),
     g:[G.ghost.x,G.ghost.z,G.ghost.yaw], p:G.p.map(p=>[p.x,p.z,p.yaw,p.dead,p.deadAt,p.bx,p.bz])});
@@ -1304,6 +1330,7 @@ $('again').onclick = () => hostStart();
 $('toMenu').onclick = () => goScreen('menu');
 $('toLobby').onclick = () => goScreen('lobby');
 $('toBack').onclick = () => goScreen('lobby');
+$('advBtn').onclick = () => { if (isClient) return; gameSel = 'adv'; goScreen('maps'); };
 $('customBtn').onclick = () => { drawLobby(); show('custom'); };
 $('customDone').onclick = () => show('lobby');
 $('mapBack').onclick = () => goScreen('menu');
@@ -1590,8 +1617,9 @@ function setupHud() {
   const ball = G.game==='soccer';
   $('score').style.display = ball || G.game==='boat' ? 'block' : 'none'; $('score').dataset.v = ''; $('score').textContent = '';
   if (G.game==='boat') { $('bFlip').style.display = G.map===0 ? 'block' : 'none'; $('bFlip').textContent = '🏹'; }
+  if (G.game==='adv') { $('bFlip').style.display = 'none'; $('bBack').style.display = ''; }
   if (G.game==='blast') { $('bFlip').style.display = 'block'; $('bFlip').textContent = '🚀'; $('bBack').style.display = 'none'; }
-  $('bBack').textContent = ball ? '⚽' : '↩'; $('bBack').style.background = '';
+  $('bBack').textContent = G.game==='adv' ? '🗺' : ball ? '⚽' : '↩'; $('bBack').style.background = '';
 }
 $('bFlip').addEventListener('pointerdown', e => { e.preventDefault(); if (G.game==='dash') return flip(); firePress(e.pointerId); if (G.game==='blast') { look.id=e.pointerId; look.x=e.clientX; look.y=e.clientY; } });   // drag the button to aim
 
@@ -1730,7 +1758,7 @@ function kill(i) {
   const t = G.p[i];
   if (t.dead) return;
   t.dead = true; t.drive = false; dropFlag(i);
-  if (!G.flagMode) t.lives--;
+  if (!G.flagMode && !--t.lives) t.outAt = G.t;
   t.back = 3;
 }
 function driveTank(t, dt) {                      // shared by host and client prediction
@@ -3040,7 +3068,7 @@ function botRow(i, dt) {
 }
 function wreckBoat(p, i) {
   if (p.dead) return;
-  p.dead = true; p.sink = .001; p.v = 0;
+  p.dead = true; p.outAt = G.t; p.sink = .001; p.v = 0;
   ev('wreck', p.x, p.z); ev('sink', p.x, p.z);
 }
 function simulateBoat(dt) {
@@ -3206,12 +3234,12 @@ function drawBallista(p, i, time) {
   h('ball',T(0,1.42,0,.34,.33,.34)); h('cyl',T(0,.75,0,.17,1,.17)); hat(roster[i].hat, h, false, col);
 }
 const deepBuf = gl.createBuffer();
-function drawOcean(time, alpha) {
+function drawOcean(time, alpha, y0=0, reach=72, step=3) {
   const v = [], c = rgb('#1a9fd8'), c2 = rgb('#3fc0ee');
   const vert = (x,z) => { const y = wave(x,z,time), k = y>.07 ? c2 : c; v.push(x,y,z, (y-wave(x+.6,z,time))*2,1,(y-wave(x,z+.6,time))*2, k[0],k[1],k[2], .1); };
-  for (let x=-72;x<72;x+=3) for (let z=-72;z<72;z+=3) { vert(x,z); vert(x+3,z); vert(x+3,z+3); vert(x,z); vert(x+3,z+3); vert(x,z+3); }
+  for (let x=-reach;x<reach;x+=step) for (let z=-reach;z<reach;z+=step) { const a=x+step, b=z+step; vert(x,z); vert(a,z); vert(a,b); vert(x,z); vert(a,b); vert(x,b); }
   gl.bindBuffer(gl.ARRAY_BUFFER, deepBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STREAM_DRAW);
-  drawBuf({b:deepBuf, n:v.length/10}, T(0,0,0), [1,1,1], 0, alpha);
+  drawBuf({b:deepBuf, n:v.length/10}, T(0,y0,0), [1,1,1], 0, alpha);
 }
 function drawMine(x,y,z,time) {
   drawBuf(UNIT.ball, T(x,y,z,.5,.46,.5), [.13,.14,.17], .15);
@@ -3353,7 +3381,7 @@ function boatHud() {
 }
 
 /* ================= Rocket Rumble ================= */
-const BL = {w:12, d:9, tile:3, hp:100, dmg:34, shot:14, range:34, speed:4.8, boom:3, objects:9, ammo:4, meds:20};
+const BL = {w:12, d:9, tile:3, hp:9, dmg:3, shot:14, range:34, speed:4.8, boom:3, objects:9, ammo:4, meds:[30,90]};
 const BSTART = [[-10,-7],[10,7],[10,-7],[-10,7]];
 const GAPS = {x:[-1.5,1.5], z:[[-6,-3.4],[3.4,6]]};       // ice map fence openings: rockets pass, players do not
 const inGap = (axis, v) => axis==='x' ? v>GAPS.x[0] && v<GAPS.x[1] : GAPS.z.some(g => v>g[0] && v<g[1]);   // 'x' = side walls (v is z)
@@ -3457,7 +3485,7 @@ function newBlast(mapId, seed) {
   if (!map || map.id!=='blast'+mapId) { if (map) gl.deleteBuffer(map.mesh.b); map = buildBlastMap(mapId); }
   G = {game:'blast', map:mapId, seed, t:-2, over:false, winner:-1, R:rng(seed),
     p:BSTART.map(([x,z]) => { const yaw=Math.atan2(-x,-z); return {x, z, nx:x, nz:z, yaw, nyaw:yaw, hp:BL.hp, armed:false, down:0, inv:0, dead:false, sink:0, seen:0, wait:0, err:0, strafe:1, step:0, emit:0, moving:0, lx:x, lz:z, puffed:false}; }),
-    obj:[], shots:[], ammo:[], meds:[], holes:[], mummy:{state:'sleep', t:0, x:0, z:0, a:0, snore:2}, nextAmmo:0, nextMed:BL.meds, refill:0,
+    obj:[], shots:[], ammo:[], meds:[], holes:[], mummy:{state:'sleep', t:0, x:0, z:0, a:0, snore:2}, nextAmmo:0, nextMed:0, refill:0,
     events:[], seq:0, heard:0, pressed:false, holding:false, stains:[]};
   for (const k of ['crate','crate','crate','crate','crate','tnt','tnt','nitro','nitro']) addObject(k);
   for (let i=0;i<BL.ammo;i++) { const s = freeSpot(2.5); if (s) G.ammo.push({x:s[0], z:s[1]}); }
@@ -3466,16 +3494,16 @@ function newBlast(mapId, seed) {
   mode = 'game'; paused = false; lookBack = false; show(null); goPlayed = overShown = false; hudText = '';
   stopGameSounds(); setupHud();
 }
-function killBlast(i) {
+function killBlast(i, drowned) {
   const p = G.p[i];
   if (p.dead) return;
-  p.dead = true; p.hp = 0; p.armed = false; p.down = 0;
-  ev('player_dead', p.x, p.z);
+  p.dead = true; p.outAt = G.t; p.hp = 0; p.armed = false; p.down = 0;
+  if (!drowned) ev('player_dead', p.x, p.z);
 }
-function hurt(i) {
+function hurt(i, dmg=BL.dmg) {
   const p = G.p[i];
   if (p.dead || p.down>0 || p.inv>0) return;
-  p.hp = Math.max(0, p.hp-BL.dmg); p.armed = false;
+  p.hp = Math.max(0, p.hp-dmg); p.armed = false;
   if (!p.hp) killBlast(i); else { p.down = 1.6; p.inv = 2.8; }
 }
 function breakIce(x, z) {
@@ -3549,7 +3577,7 @@ function botBlast(i, dt) {
   if (p.dead || p.down>0) { p.wait = .8+Math.random(); return; }
   const dist = o => Math.hypot(o.x-p.x, o.z-p.z), near = list => list.reduce((a,o) => !a || dist(o)<dist(a) ? o : a, null);
   const foe = near(G.p.filter((q,k) => k!==i && !q.dead && q.down<=0));
-  let goal = p.hp<70 && G.meds.length ? near(G.meds) : null, aim = null, pace = 3.5;
+  let goal = p.hp<7 && G.meds.length ? near(G.meds) : null, aim = null, pace = 3.5;
   if (!goal && !p.armed) goal = near(G.ammo);
   if (p.armed && foe) {
     aim = Math.atan2(foe.x-p.x, foe.z-p.z) + p.err;
@@ -3579,7 +3607,7 @@ function stepMummy(dt) {
     const out = 1, laps = 6, k = m.t<out ? m.t/out : m.t>out+laps ? 1-(m.t-out-laps)/out : 1;
     const a = clamp((m.t-out)/laps, 0, 1)*Math.PI*4;
     m.x = Math.sin(a)*6.5*k; m.z = Math.cos(a)*5*k; m.a += dt*18;
-    for (const p of G.p) if (!p.dead && p.down<=0 && p.inv<=0 && Math.hypot(p.x-m.x,p.z-m.z)<1.8) { p.down = 1.4; p.inv = 2.4; }   // bowls players over
+    G.p.forEach((p,i) => { if (Math.hypot(p.x-m.x,p.z-m.z)<1.8) hurt(i, 2); });          // bowls players over and hurts
     for (const o of G.obj) { const dx=o.x-m.x, dz=o.z-m.z, d=Math.hypot(dx,dz)||.01; if (d<1.9) { o.vx = dx/d*6; o.vz = dz/d*6; } }
     if (m.t>=out*2+laps) { m.state = 'dizzy'; m.t = 0; m.x = m.z = 0; ev('mummy_dizzy', 0, 0); }
     return;
@@ -3619,7 +3647,7 @@ function simulateBlast(dt) {
   G.obj = G.obj.filter(o => !o.gone);
   if (G.obj.length<=objectLimit()-3) { G.refill += dt; if (G.refill>2.5) { const first = G.obj.length; while (G.obj.length<objectLimit()) { const n = G.obj.length; addObject(); if (G.obj.length===n) break; } if (G.obj.length>first) ev('spawn', 0, 0); G.refill = 0; } } else G.refill = 0;
   // water, ammo, health
-  G.p.forEach((p,i) => { if (!p.sink && isHole(p.x,p.z)) { p.sink = .001; ev('sink', p.x, p.z); if (!p.dead) killBlast(i); } });
+  G.p.forEach((p,i) => { if (!p.sink && isHole(p.x,p.z)) { p.sink = .001; ev('sink', p.x, p.z); if (!p.dead) killBlast(i, true); } });
   G.ammo = G.ammo.filter(a => {
     if (isHole(a.x,a.z)) return false;
     const p = G.p.find(p => !p.dead && p.down<=0 && !p.armed && Math.hypot(p.x-a.x,p.z-a.z)<1);
@@ -3628,8 +3656,7 @@ function simulateBlast(dt) {
   });
   G.nextAmmo -= dt;
   if (G.nextAmmo<=0) { G.nextAmmo = 2.2; if (G.ammo.length<BL.ammo) { const s = freeSpot(2.5); if (s) G.ammo.push({x:s[0], z:s[1]}); } }
-  G.nextMed -= dt;
-  if (G.nextMed<=0) { G.nextMed = BL.meds; if (G.t<180) for (let k=0;k<7;k++) { const s = freeSpot(1.5); if (s) G.meds.push({x:s[0], z:s[1], life:6+k*1.3}); } }
+  if (G.t>=BL.meds[G.nextMed]) { G.nextMed++; for (let k=0;k<7;k++) { const s = freeSpot(1.5); if (s) G.meds.push({x:s[0], z:s[1], life:6+k*1.3}); } }   // only twice per round
   G.meds = G.meds.filter(m => {
     m.life -= dt;
     if (m.life<=0 || isHole(m.x,m.z)) return false;
@@ -3763,7 +3790,7 @@ function renderBlast(time, dt) {
   G.p.forEach((p,i) => {
     const moved = Math.hypot(p.x-p.lx, p.z-p.lz);
     emitTrail(p, i, dt);
-    if (p.dead && !p.puffed) { p.puffed = true; const c = rgb(COLORS[roster[i].color]); for (let k=0;k<30;k++) parts.push({x:p.x, y:.9, z:p.z, vx:(Math.random()-.5)*3, vy:(Math.random()-.3)*2, vz:(Math.random()-.5)*3, tile:7, col:k%3 ? c : [.35,.35,.38], life:.6+Math.random()*.6, size:.32}); }
+    if (p.dead && !p.puffed && !p.sink) { p.puffed = true; const c = rgb(COLORS[roster[i].color]); for (let k=0;k<30;k++) parts.push({x:p.x, y:.9, z:p.z, vx:(Math.random()-.5)*3, vy:(Math.random()-.3)*2, vz:(Math.random()-.5)*3, tile:7, col:k%3 ? c : [.35,.35,.38], life:.6+Math.random()*.6, size:.32}); }
     if (p.sink>1.5 || (i===blastWatch && firstPerson)) return;
     const y = p.sink ? -p.sink*1.3 : 0;
     let base = null;
@@ -3898,7 +3925,7 @@ function blastHud() {
     roster.forEach((r,i) => {
       const d = document.createElement('div'), bar = document.createElement('span'), fill = document.createElement('i'), label = document.createElement('span');
       bar.style.cssText = 'display:inline-block;width:58px;height:8px;margin-right:6px;background:#0009;border-radius:4px;overflow:hidden';
-      fill.style.cssText = `display:block;height:100%;width:${G.p[i].hp}%;background:${COLORS[r.color]}`; bar.appendChild(fill);
+      fill.style.cssText = `display:block;height:100%;width:${G.p[i].hp/BL.hp*100}%;background:${COLORS[r.color]}`; bar.appendChild(fill);
       label.textContent = `${G.p[i].dead?'✖ ':''}${r.name}${i===mySlot&&r.name!=='You'?' (you)':''}  ★${wins[i]}`; label.style.color = COLORS[r.color];
       d.append(bar, label); $('top').appendChild(d);
     });
@@ -3906,6 +3933,541 @@ function blastHud() {
   $('tint').style.boxShadow = p.down>0 && !p.dead ? 'inset 0 0 90px 30px #c00a' : '';
   $('hint').textContent = G.t<9 ? (matchMedia('(pointer:coarse)').matches ? 'Left: move · Right: look · Grab a rocket, hold 🚀 and let go to fire' : 'WASD move · Mouse look · Grab a rocket, let go of click or Space to fire') : '';
   if (G.over && !overShown) { overShown = true; play('win'); setTimeout(() => { if (mode==='game' && G.over) showResult(); }, 2500); }
+}
+
+/* ================= Adventure mode (roll and move) ================= */
+const AD = {keys:30, hp:4, cost:50, step:.4, reward:[10,8,6,4], mini:240};
+const MINI = [['ghost','Ghost Attack',3],['dash','Gravity Dash',1],['tank','Tank Tumble',5],['race','Turbo Tumble',3],['soccer','Soccer',2],['boat','Splash Siege',2],['blast','Rocket Rumble',3]];
+const polar = (deg, r) => [-r*Math.sin(deg*Math.PI/180), r*Math.cos(deg*Math.PI/180)];    // 0 = north, clockwise
+const BOARD = (() => {
+  const nodes = [], add = (deg,r,ring) => { const [x,z] = polar(deg,r); nodes.push({x, z, ring, next:[], type:''}); return nodes.length-1; };
+  for (let k=0;k<36;k++) add(k*10, 21, 'outer');           // 0..35
+  for (let k=0;k<20;k++) add(k*18, 11, 'inner');           // 36..55
+  for (let k=0;k<36;k++) nodes[k].next.push((k+1)%36);
+  for (let k=0;k<20;k++) nodes[36+k].next.push(36+(k+1)%20);
+  const bridge = (from, to, deg, radii) => { let last = from; for (const r of radii) { const n = add(deg,r,'link'); nodes[last].next.push(n); last = n; } nodes[last].next.push(to); };
+  bridge(0, 36, 0, [17.7,14.3]);                           // north: down to the inner ring
+  bridge(41, 9, 90, [14.3,17.7]);                          // east: out again
+  bridge(46, 18, 180, [14.3,17.7]);                        // south
+  bridge(51, 27, 270, [14.3,17.7]);                        // west
+  const start = add(0, 26.5, 'start'), grave = add(180, 26.5, 'grave');
+  nodes[start].next.push(0); nodes[grave].next.push(18);
+  const chests = [10, 24, 53], R = rng(77), bag = [];
+  const plain = nodes.map((n,i) => i).filter(i => i!==start && i!==grave && !chests.includes(i) && ![0,9,18,27,36,41,46,51].includes(i));
+  const mix = {arrow:.4, key:.17, heal:.1, skull:.1, trap:.15, star:.08};
+  for (const [t,f] of Object.entries(mix)) for (let k=0;k<Math.round(f*plain.length);k++) bag.push(t);
+  while (bag.length<plain.length) bag.push('arrow');
+  for (let k=bag.length-1;k>0;k--) { const j = R()*(k+1)|0; [bag[k],bag[j]] = [bag[j],bag[k]]; }
+  nodes.forEach(n => n.type = 'arrow');
+  plain.forEach((i,k) => nodes[i].type = bag[k]);
+  for (const c of chests) nodes[c].type = 'trophy';
+  return {nodes, start, grave, chests, chestAt:[[25,102],[25,242],[7.4,312]].map(([r,d]) => polar(d,r))};
+})();
+const STEPCOL = {arrow:'#18c8f0', key:'#ff8c1a', heal:'#2fd84a', skull:'#e8282f', trap:'#8a8f98', star:'#c43cf0', trophy:'#ffc81f'};
+const SLOTOFF = [[-.55,-.45],[.55,-.45],[-.55,.55],[.55,.55]];
+function distTo(goal) {                                // steps from every node to the goal, following arrows
+  const d = BOARD.nodes.map(() => 999); d[goal] = 0;
+  for (let changed=true; changed;) { changed = false; BOARD.nodes.forEach((n,i) => { for (const j of n.next) if (d[j]+1<d[i]) { d[i] = d[j]+1; changed = true; } }); }
+  return d;
+}
+
+function buildAdvMap() {
+  const o = [], R = rng(4242);
+  const B = (x,y,z,w,h,d,c,ry=0,e=0,rz=0) => bake(o,'box',T(x,y,z,w,h,d,ry,0,rz),c,e);
+  const S = (sh,x,y,z,sx,sy,sz,c,e=0,ry=0,rx=0,rz=0) => bake(o,sh,T(x,y,z,sx,sy,sz,ry,rx,rz),c,e);
+  const N = BOARD.nodes;
+  B(0,-6,0,500,.2,500,'#1a9fd8',0,.75);                  // sea out to the horizon
+  S('cyl',0,-1.5,0,33,2.4,33,'#f2dc9a'); S('cyl',0,-.22,0,30.5,.4,30.5,'#55a832'); S('cyl',0,-2.4,0,36,1,36,'#d9c07e');
+  for (let i=0;i<50;i++) { const [x,z] = polar(R()*360, 4+R()*25); S('cyl',x,-.02+R()*.01,z,1+R()*2.5,.02,1+R()*2.5, R()<.5?'#4c9b2c':'#62b53b'); }
+  N.forEach(n => n.next.forEach(j => {                     // sandy paths
+    const m = N[j], dx = m.x-n.x, dz = m.z-n.z, l = Math.hypot(dx,dz);
+    B((n.x+m.x)/2,.01,(n.z+m.z)/2,1.6,.05,l,'#f3d878',Math.atan2(dx,dz),.15);
+    for (let k=1;k<4;k++) S('cyl',n.x+dx*k/4+(R()-.5)*.5,.02,n.z+dz*k/4+(R()-.5)*.5,.85+R()*.3,.04,.85+R()*.3,'#f3d878',.15);
+  }));
+  N.forEach((n,i) => {                                     // the steps and their pictures
+    if (n.type==='start' || i===BOARD.start || i===BOARD.grave) return;
+    const {x,z} = n, y = .2;
+    S('cyl',x,.07,z,1.22,.14,1.22,'#c9ced6',.2); S('cyl',x,.12,z,1.02,.14,1.02,STEPCOL[n.type],.35);
+    const P = (dx,dz,w,d,c,ry=0) => B(x+dx,y,z+dz,w,.06,d,c,ry,.6);
+    if (n.type==='arrow') { const m = N[n.next[0]], a = Math.atan2(m.x-n.x, m.z-n.z), at = (f,s) => [Math.sin(a)*f+Math.cos(a)*s, Math.cos(a)*f-Math.sin(a)*s];
+      P(...at(-.18,0),.24,.75,'#ffffff',a); for (const s of [-1,1]) P(...at(.24,s*.2),.22,.62,'#ffffff',a+s*-.75); }
+    if (n.type==='key') { for (let k=0;k<8;k++) { const a=k*.785; S('ball',x+.34+Math.sin(a)*.22,y,z+Math.cos(a)*.22,.11,.05,.11,'#fff3b0',.7); } P(-.18,0,.75,.15,'#fff3b0'); P(-.45,-.15,.13,.24,'#fff3b0'); P(-.2,-.13,.12,.2,'#fff3b0'); }
+    if (n.type==='heal') { P(0,0,.9,.3,'#eaffea'); P(0,0,.3,.9,'#eaffea'); }
+    if (n.type==='skull') { S('ball',x,y,z+.1,.38,.07,.36,'#ffe9e9',.6); P(0,-.3,.42,.24,'#ffe9e9'); for (const s of [-1,1]) S('ball',x+s*.14,y+.07,z+.08,.09,.03,.11,'#7a1014'); P(0,-.52,.9,.1,'#ffe9e9',.35); P(0,-.52,.9,.1,'#ffe9e9',-.35); }
+    if (n.type==='trap') for (const s of [-1,1]) { const a = s*.75; P(0,0,.15,1.15,'#f0f3f8',a); S('cone',x+Math.sin(a)*.62,y,z+Math.cos(a)*.62,.22,.4,.05,'#f0f3f8',.6,a,Math.PI/2); }
+    if (n.type==='star') for (let k=0;k<5;k++) { const a=k*1.2566; S('cone',x+Math.sin(a)*.32,y,z+Math.cos(a)*.32,.22,.55,.05,'#ffd9ff',.7,a,Math.PI/2); S('ball',x,y,z,.3,.05,.3,'#ffd9ff',.7); }
+    if (n.type==='trophy') { P(0,.18,.55,.38,'#fff7d0'); for (const s of [-1,1]) P(s*.36,.24,.14,.24,'#fff7d0'); P(0,-.14,.14,.3,'#fff7d0'); P(0,-.36,.46,.15,'#fff7d0'); }
+  });
+  // spawn yard in the north
+  { const [x,z] = polar(0,26.5); S('cyl',x,.03,z,2.9,.06,2.9,'#f3d878',.15); for (let k=0;k<14;k++) { const a=k/14*Math.PI*2; if (Math.cos(a)<-.7) continue; B(x+Math.sin(a)*3.2,.45,z+Math.cos(a)*3.2,.22,.9,.22,'#7a4a28'); B(x+Math.sin(a+.22)*3.2,.6,z+Math.cos(a+.22)*3.2,1.3,.16,.14,'#8a5a32',a+.22); } }
+  // graveyard in the south
+  { const [x,z] = polar(180,26.5);
+    S('cyl',x,.03,z,2.8,.06,2.8,'#e8c873',.15); for (const r of [2.2,1.9]) for (let k=0;k<32;k++) { const a=k/32*Math.PI*2; B(x+Math.sin(a)*r,.09,z+Math.cos(a)*r,r*.2,.02,.07,'#8a6a2a',a); }
+    for (let k=0;k<3;k++) { const a=k*2.094, b=(k+1)*2.094, ax=Math.sin(a)*1.8, az=Math.cos(a)*1.8, bx=Math.sin(b)*1.8, bz=Math.cos(b)*1.8; B(x+(ax+bx)/2,.1,z+(az+bz)/2,.08,.02,Math.hypot(bx-ax,bz-az),'#8a6a2a',Math.atan2(bx-ax,bz-az)); }
+    S('ball',x,.1,z,.45,.04,.3,'#ffffff',.4); S('ball',x,.14,z,.18,.03,.18,'#3a2a10');
+    for (const [dx,dz,ry] of [[-3,-.8,.4],[3,-.6,-.4],[-2,-2.6,.2],[2.1,-2.6,-.2],[0,-3.2,0]]) { B(x+dx,.6,z+dz,1,1.2,.35,'#55606e',ry); S('cyl',x+dx,1.2,z+dz,.5,.35,.5,'#55606e',0,ry,Math.PI/2); B(x+dx,.75,z+dz+.19,.1,.55,.03,'#222a35',ry); B(x+dx,.85,z+dz+.19,.4,.1,.03,'#222a35',ry); }
+  }
+  const free = (x,z,m) => N.every((n,i) => Math.hypot(n.x-x,n.z-z) > (i===BOARD.start||i===BOARD.grave ? 5 : m)) && BOARD.chestAt.every(([cx,cz]) => Math.hypot(cx-x,cz-z)>2.5);
+  const palm = (x,z,s) => { for (let k=0;k<5;k++) S('cyl',x+k*.08*s,(.3+k*.55)*s,z,(.24-k*.02)*s,.6*s,(.24-k*.02)*s,'#8b5e34',0,0,0,-.12); for (let k=0;k<7;k++) { const a=k*.9; S('ball',x+.4*s+Math.sin(a)*.95*s,3*s,z+Math.cos(a)*.95*s,.2*s,.07*s,1.15*s,k%2?'#2f9e44':'#3db852',0,a,.3); } };
+  const rock = (x,y,z,s) => { S('ball',x,y+s*.35,z,s,s*.7,s*.85,'#8d887c',0,R()*3); S('ball',x+s*.6,y+s*.2,z+s*.3,s*.55,s*.45,s*.55,'#a39d90'); };
+  // the volcano
+  for (let k=0;k<6;k++) S('cyl',0,.6+k*1.15,0,7-k*.95,1.25,7-k*.95,k%2?'#6b4a3a':'#5d3f32');
+  S('cyl',0,7.2,0,1.9,.4,1.9,'#ff6a10',1); S('cyl',0,7.25,0,1.1,.4,1.1,'#ffd21f',1);
+  for (let k=0;k<7;k++) { const a=k*.9, r=2.2; for (let j=0;j<6;j++) S('ball',Math.sin(a)*(r+j*.75),6.4-j*.95,Math.cos(a)*(r+j*.75),.34-j*.02,.5,.34-j*.02,j%2?'#ff7a18':'#ffb020',.9); }
+  // lava pools, dinosaur fossil, eggs and giant footprints between the two rings
+  const pool = (deg,r,s) => { const [x,z] = polar(deg,r); S('cyl',x,.03,z,s*1.2,.06,s*.95,'#4a2a1a'); S('cyl',x,.06,z,s,.06,s*.75,'#ff6a10',1); for (let k=0;k<7;k++) S('ball',x+(R()-.5)*s*1.3,.1,z+(R()-.5)*s,.22+R()*.3,.08,.22+R()*.3,k%2?'#ffd21f':'#7a2a10',k%2?1:.3); };
+  pool(135,16,2.3); pool(218,16,1.9); pool(68,27,1.7); pool(295,27,1.6);
+  { const [x,z] = polar(45,16); const bone='#ecd3a2';
+    S('ball',x+.4,.9,z+.3,1.7,1.1,1.5,bone,.1); S('ball',x-1.5,.65,z-.3,1.7,.65,.95,bone,.1); S('box',x-1.7,.14,z-.5,3,.22,1.1,'#d9bd8a',0,.1);
+    for (const s of [-1,1]) { S('ball',x+.2,1.35,z+.3+s*1.15,.5,.45,.3,'#3a2a18'); S('ball',x-2.6,1,z-.3+s*.55,.18,.14,.14,'#3a2a18'); }
+    for (let k=0;k<7;k++) for (const s of [-1,1]) S('cone',x-3+k*.5,.38,z-.4+s*.78,.12,.35,.12,'#fffbe8',.2,0,Math.PI); }
+  { const [x,z] = polar(160,27); for (let k=0;k<5;k++) { const ex=x+Math.sin(k*1.26)*1.1, ez=z+Math.cos(k*1.26)*1.1; S('ball',ex,.6,ez,.5,.68,.5,'#f4ead2',.15); for (let j=0;j<5;j++) { const a=j*1.26+k; S('ball',ex+Math.sin(a)*.42,.65+(j%2)*.22,ez+Math.cos(a)*.42,.1,.12,.1,'#7aa04a',.1); } } S('cyl',x,.08,z,2,.16,2,'#a5793c'); }
+  for (let k=0;k<5;k++) { const [x,z] = polar(300+k*7, 14.5+(k%2)*2.4), a = (300+k*7)*Math.PI/180; S('ball',x,.01,z,.75,.04,.9,'#2f6b22',0,a); for (const t of [-.6,0,.6]) S('ball',x+Math.sin(a+Math.PI/2+t)*1.15,.01,z+Math.cos(a+Math.PI/2+t)*1.15,.22,.04,.55,'#2f6b22',0,a+Math.PI/2+t); }
+  // umbrellas on the beach
+  for (const [d,r,c] of [[28,28,'#ff4040'],[115,28.5,'#2f8dff'],[250,28.3,'#ffd21f'],[335,28,'#ff4f9a']]) { const [x,z] = polar(d,r); S('cyl',x,1.2,z,.09,2.4,.09,'#eeeeee'); S('cone',x,2.6,z,1.8,.8,1.8,c,.25); for (let k=0;k<6;k++) S('cone',x,2.62,z,1.1,.82,1.1,'#fff2e0',.25,k*1.05); B(x+1.4,.05,z+.4,1,.05,2.1,c,d,.2); }
+  // wooden fences, trees and rocks, kept off the paths
+  for (const [d0,r] of [[32,23.4],[125,23.4],[200,23.4],[285,23.4],[55,8.6],[230,13.6]]) for (let k=0;k<5;k++) { const [x,z] = polar(d0+k*4.2,r), [x2,z2] = polar(d0+(k+1)*4.2,r); if (!free(x,z,1.4)) continue; B(x,.45,z,.22,.9,.22,'#7a4a28'); if (k<4) B((x+x2)/2,.62,(z+z2)/2,.12,.16,Math.hypot(x2-x,z2-z),'#8a5a32',Math.atan2(x2-x,z2-z)); }
+  for (let i=0,n=0; i<500 && n<46; i++) { const [x,z] = polar(R()*360, 7.6+R()*21.5); if (free(x,z,2.3)) { palm(x,z,.65+R()*.4); n++; } }
+  for (let i=0,n=0; i<400 && n<24; i++) { const [x,z] = polar(R()*360, 8+R()*21.5); if (free(x,z,1.9)) { rock(x,0,z,.4+R()*.7); n++; } }
+  for (let i=0;i<22;i++) { const [x,z] = polar(R()*360, 38+R()*16); rock(x,-1.6,z,1+R()*2); }
+  return {id:'adv', mesh:upload(o), solid:[], candles:[], windows:[]};
+}
+
+/* -------- rules (host) -------- */
+let ADV = null, inAdv = false;
+const freshAdv = goal => ({goal, phase:'open', clock:0, order:[0,1,2,3], turn:0, round:1, chest:Math.random()*3|0, die:[0,0,0,0], rolled:0, steps:0, choices:[], traps:{}, lit:{}, msg:null, msgId:0,
+  pl:[0,1,2,3].map(i => ({node:BOARD.start, from:BOARD.start, k:1, keys:AD.keys, hp:AD.hp, trophies:0, down:0, punch:0, dead:0, cool:0})), ranks:[], mini:null, winner:-1, openAt:0});
+function newAdv(goalIdx, seed) {
+  if (!inAdv || !ADV) ADV = freshAdv(goalIdx+1);
+  inAdv = true;
+  if (!map || map.id!=='adv') { if (map) gl.deleteBuffer(map.mesh.b); map = buildAdvMap(); }
+  G = {game:'adv', map:goalIdx, seed, t:0, over:false, winner:-1, A:ADV, events:[], seq:0, heard:0, cam:null, pan:[0,0], overview:false, dieShow:[1,1,1,1], waited:0, marks:{}};
+  parts.length = 0;
+  mode = 'game'; paused = false; lookBack = false; show(null); goPlayed = overShown = false; hudText = '';
+  stopGameSounds(); setupHud();
+}
+const posOf = (A, i) => {
+  const p = A.pl[i], a = BOARD.nodes[p.from], b = BOARD.nodes[p.node], k = p.k, off = SLOTOFF[i], s = p.k<1 ? 0 : 1;
+  return [a.x+(b.x-a.x)*k+off[0]*s, a.z+(b.z-a.z)*k+off[1]*s];
+};
+const say2 = (who, text) => { G.A.msg = {who, text}; G.A.msgId++; };
+const current = A => A.order[A.turn%4];          // turn is 4 while a minigame is announced
+const remoteHuman = i => !isBot(i) && i!==mySlot;
+function enter(phase, clock=0) { const A = G.A; A.phase = phase; A.clock = clock; G.waited = 0; }
+function damage(i, n) {
+  const p = G.A.pl[i];
+  p.hp = Math.max(0, p.hp-n);
+  if (!p.hp) { p.dead = 2; p.down = 9; ev('player_dead', ...posOf(G.A,i)); }
+}
+function loseOrGain(i) { return 3 + Math.floor(Math.random()*5); }
+function land(i) {                                    // the step the walk ended on
+  const A = G.A, p = A.pl[i], n = p.node, type = BOARD.nodes[n].type, [x,z] = posOf(A,i);
+  let wait = 1.4;
+  if (type==='key') { const k = loseOrGain(i); p.keys += k; ev('keys',x,z); say2(i, `found ${k} keys`); }
+  else if (type==='heal') { p.hp = Math.min(AD.hp, p.hp+1); ev('health',x,z); say2(i, 'healed 1 health'); }
+  else if (type==='skull') {
+    if (Math.random()<.5) { const k = Math.min(p.keys, loseOrGain(i)); p.keys -= k; ev('keys',x,z); say2(i, `lost ${k} keys`); }
+    else { ev('explosion',x,z); say2(i, 'stepped on a bomb! -1 health'); damage(i,1); p.down = Math.max(p.down,1.2); }
+  } else if (type==='trap') {
+    const owner = A.traps[n];
+    if (owner===undefined) { A.traps[n] = i; ev('trap_set',x,z); say2(i, 'set a trap here'); }
+    else if (owner!==i) {
+      delete A.traps[n];
+      if (Math.random()<.5 || !p.keys) { ev('explosion',x,z); say2(i, `hit ${roster[owner].name}'s trap! -1 health`); damage(i,1); p.down = Math.max(p.down,1.2); }
+      else { const k = Math.min(p.keys, loseOrGain(i)); p.keys -= k; A.pl[owner].keys += k; ev('keys',x,z); say2(i, `gave ${k} keys to ${roster[owner].name}'s trap`); }
+    } else { say2(i, 'walked safely onto their own trap'); }
+  } else wait = .6;
+  enter('effect', p.dead ? 2.4 : wait);
+}
+function openChest(i, then) {
+  const A = G.A, p = A.pl[i];
+  p.keys -= AD.cost; p.trophies++; A.openAt = G.t; A.steps = 0; A.after = then;
+  ev('chest_open', ...BOARD.chestAt[A.chest]); say2(i, 'opened the chest and got a trophy!');
+  enter('chest_open', 3.2);
+}
+const atChest = i => { const A = G.A; return A.pl[i].node===BOARD.chests[A.chest] && A.pl[i].keys>=AD.cost; };
+function startTurn() {
+  const A = G.A, i = current(A);
+  A.rolled = 0; A.die[i] = 0; A.steps = 0; A.choices = []; A.msg = null;
+  if (atChest(i)) return openChest(i, 'roll');
+  enter('roll');
+}
+function stepOn(i, next) {
+  const p = G.A.pl[i];
+  p.from = p.node; p.node = next; p.k = 0; G.A.choices = [];
+  enter('walk');
+}
+function advanceWalk() {
+  const A = G.A, i = current(A), p = A.pl[i];
+  if (A.steps<=0) return land(i);
+  const next = BOARD.nodes[p.node].next;
+  if (next.length===1) stepOn(i, next[0]);
+  else { A.choices = next.slice(); enter('choose'); }
+}
+function botPick(i) {
+  const A = G.A, d = distTo(BOARD.chests[A.chest]), list = A.choices.slice().sort((a,b) => d[a]-d[b]);
+  return A.pl[i].keys>=AD.cost-8 || Math.random()<.5 ? list[0] : list[Math.random()*list.length|0];
+}
+function stopDie(i) {
+  const A = G.A;
+  if (A.phase==='open') {
+    if (A.die[i]) return;
+    let v; do v = 1+Math.random()*10|0; while (A.die.includes(v));          // no ties for who goes first
+    A.die[i] = v; ev('dice_reveal',0,0);
+    if (A.die.every(x => x)) enter('order', 3);
+  } else if (A.phase==='roll' && i===current(A) && !A.rolled) {
+    A.rolled = 1; A.die[i] = 1+Math.random()*10|0; ev('dice_reveal',0,0);
+    enter('reveal', 1.1);
+  }
+}
+function punch(i) {
+  const A = G.A, p = A.pl[i];
+  if (p.cool>0 || p.down>0 || p.dead || ['open','order','mg','ranks','won'].includes(A.phase)) return;
+  p.cool = .8; p.punch = .3;
+  const [x,z] = posOf(A,i);
+  const hits = [0,1,2,3].filter(k => { if (k===i || A.pl[k].down>0 || A.pl[k].dead) return false; const [a,b] = posOf(A,k); return Math.hypot(a-x,b-z)<2.6; });
+  if (!hits.length) return ev('punch_miss',x,z);
+  ev('punch',x,z);
+  for (const k of hits) A.pl[k].down = 1.6;               // only for fun: no damage
+}
+function advAct(i, act, n) {
+  const A = G.A;
+  if (act==='punch') punch(i);
+  else if (act==='die') stopDie(i);
+  else if (act==='pick' && A.phase==='choose' && i===current(A) && A.choices.includes(n)) stepOn(i, n);
+}
+function finishStep(i) {
+  const A = G.A, p = A.pl[i], [x,z] = posOf(A,i);
+  A.steps--; A.lit[p.node] = G.t; ev('step_light',x,z);
+  if (p.node===BOARD.chests[A.chest] && p.keys>=AD.cost) return openChest(i, 'end');     // stop here, whatever is left on the die
+  advanceWalk();
+}
+function endTurn() {
+  const A = G.A;
+  A.turn++;
+  if (A.turn<4) return startTurn();
+  const m = MINI[Math.random()*MINI.length|0];
+  A.mini = {game:m[0], name:m[1], map:Math.random()*m[2]|0}; A.msg = null;
+  enter('mgIntro', 4);
+}
+function simulateAdv(dt) {
+  const A = G.A;
+  A.clock -= dt; G.waited += dt;
+  A.pl.forEach((p,i) => {
+    p.down -= dt; p.punch -= dt; p.cool -= dt;
+    if (p.dead>0) { p.dead -= dt; if (p.dead<=0) { p.dead = 0; p.down = 0; p.node = p.from = BOARD.grave; p.k = 1; p.hp = AD.hp; ev('respawn', ...posOf(A,i)); } }
+    else if (isBot(i) && p.cool<=0 && !(A.phase==='walk' && i===current(A)) && Math.random()<dt*.5) {    // bots punch passers-by now and then
+      const [x,z] = posOf(A,i);
+      if ([0,1,2,3].some(k => { if (k===i) return false; const [a,b] = posOf(A,k); return Math.hypot(a-x,b-z)<2.2; })) punch(i);
+    }
+  });
+  const i = current(A);
+  if (A.phase==='open') {
+    for (let k=0;k<4;k++) if (!A.die[k] && ((isBot(k) && G.waited>1.4+k*.5) || (remoteHuman(k) && G.waited>25))) stopDie(k);
+  } else if (A.phase==='order') {
+    if (A.clock<=0) { A.order = [0,1,2,3].sort((a,b) => A.die[b]-A.die[a]); A.turn = 0; enter('chest', 3.2); }
+  } else if (A.phase==='chest') { if (A.clock<=0) startTurn(); }
+  else if (A.phase==='roll') { if ((isBot(i) && G.waited>1.3) || (remoteHuman(i) && G.waited>25)) stopDie(i); }
+  else if (A.phase==='reveal') { if (A.clock<=0) { A.steps = A.die[i]; advanceWalk(); } }
+  else if (A.phase==='choose') { if ((isBot(i) && G.waited>.6) || (remoteHuman(i) && G.waited>20)) stepOn(i, botPick(i)); }
+  else if (A.phase==='walk') {
+    const p = A.pl[i];
+    if (p.down<=0) { p.k = Math.min(1, p.k+dt/AD.step); if (p.k>=1) finishStep(i); }
+  } else if (A.phase==='effect') { if (A.clock<=0 && !A.pl[i].dead) endTurn(); }
+  else if (A.phase==='chest_open') {
+    if (A.clock>0) return;
+    if (A.pl[i].trophies>=A.goal) { A.winner = i; wins[i]++; enter('won', 0); G.over = true; G.winner = i; return; }
+    A.chest = (A.chest+1+(Math.random()*2|0))%3;
+    A.msg = null; enter('new_chest', 2.6);
+  } else if (A.phase==='new_chest') { if (A.clock<=0) { if (A.after==='roll') enter('roll'); else endTurn(); } }
+  else if (A.phase==='mgIntro') { if (A.clock<=0) startMini(); }
+  else if (A.phase==='ranks') { if (A.clock<=0) { A.turn = 0; A.round++; startTurn(); } }
+}
+function startMini() {
+  const A = G.A, m = A.mini, seed = Math.random()*1e9|0;
+  enter('mg');
+  sendAll({t:'start', game:m.game, map:m.map, seed, roster, wins, adv:true});
+  newRound(m.map, seed, m.game);
+  G.advLimit = AD.mini;
+}
+function rankMini() {                                  // best first; equal players in random order
+  const p = G.p, key = i => {
+    const q = p[i];
+    if (G.game==='ghost') return q.dead ? q.deadAt : 1e6;
+    if (G.game==='dash') return q.fin ? 1e6-q.fin : q.z;
+    if (G.game==='race') return q.fin ? 1e6-q.fin : q.prog;
+    if (G.game==='tank') return G.winTeam>=0 ? (q.team===G.winTeam ? 1 : 0) : q.lives>0 ? 1e6+q.lives : q.outAt||0;
+    if (G.game==='soccer') { const t = G.winTeam>=0 ? G.winTeam : G.score[0]>=G.score[1] ? 0 : 1; return q.team===t ? 1 : 0; }
+    if (G.game==='boat') return G.map===0 ? G.score[i] : q.dead ? q.outAt||0 : 1e6;
+    return q.dead ? q.outAt||0 : 1e6+q.hp;
+  };
+  const luck = [0,1,2,3].map(() => Math.random()), val = [0,1,2,3].map(key);
+  return [0,1,2,3].sort((a,b) => val[b]-val[a] || luck[a]-luck[b]);
+}
+function advReturn() {                                 // back to the board after a minigame
+  const ranks = rankMini(), A = ADV, back = A.goal-1, seed = Math.random()*1e9|0;
+  ranks.forEach((i,n) => A.pl[i].keys += AD.reward[n]);
+  A.ranks = ranks; A.order = ranks.slice(); A.turn = 0; A.die = [0,0,0,0]; A.msg = null;
+  gameSel = 'adv';
+  sendAll({t:'start', game:'adv', map:back, seed, roster, wins, adv:true});
+  newRound(back, seed, 'adv');
+  enter('ranks', 6);
+}
+
+/* -------- controls -------- */
+function tryAct(act, n) {
+  if (G.game!=='adv' || paused || mode!=='game') return;
+  if (isClient) { if (hostConn && hostConn.open) hostConn.send({t:'advact', seed:G.seed, act, n}); }
+  else advAct(mySlot, act, n);
+}
+const myDieWaiting = () => { const A = G.A; return (A.phase==='open' && !A.die[mySlot]) || (A.phase==='roll' && current(A)===mySlot && !A.rolled); };
+let advPress = null;
+function advPointerDown(e) {
+  const joyR = joyHome(), onJoy = Math.hypot(e.clientX-joyR.x, e.clientY-joyR.y) < 85;
+  if (onJoy || (e.pointerType!=='mouse' && e.clientX<innerWidth*.35 && e.clientY>innerHeight*.45)) {
+    advPress = {id:e.pointerId, x:e.clientX, y:e.clientY, at:performance.now(), moved:false, pan:G.pan.slice()};
+    return;
+  }
+  const A = G.A;
+  if (A.phase==='choose' && current(A)===mySlot) {
+    for (const [n,m] of Object.entries(G.marks)) if (Math.hypot(e.clientX*dpr-m[0], e.clientY*dpr-m[1])<48*dpr) return tryAct('pick', +n);
+    return;
+  }
+  if (myDieWaiting()) tryAct('die');
+}
+addEventListener('pointermove', e => {
+  if (!advPress || e.pointerId!==advPress.id) return;
+  const dx = e.clientX-advPress.x, dy = e.clientY-advPress.y, d = Math.hypot(dx,dy);
+  if (d>12) advPress.moved = true;
+  if (advPress.moved) { const k = Math.min(1, d/55)/(d||1); advPress.dx = dx*k; advPress.dy = dy*k; $('knob').style.transform = `translate(${advPress.dx*45}px,${advPress.dy*45}px)`; }
+});
+for (const t of ['pointerup','pointercancel']) addEventListener(t, e => {
+  if (!advPress || e.pointerId!==advPress.id) return;
+  if (t==='pointerup' && !advPress.moved && performance.now()-advPress.at<450) tryAct('punch');
+  advPress = null; $('knob').style.transform = '';
+});
+const joyHome = () => ({x:100, y:innerHeight-105});
+addEventListener('keydown', e => {
+  if (mode!=='game' || !G || G.game!=='adv' || e.repeat) return;
+  if (e.code==='Space' || e.code==='Enter') { e.preventDefault(); if (myDieWaiting()) tryAct('die'); }
+  if (e.code==='KeyF' || e.code==='KeyE') tryAct('punch');
+  if (e.code==='KeyM') G.overview = !G.overview;
+  const A = G.A;
+  if (A.phase==='choose' && current(A)===mySlot) {
+    const xs = A.choices.filter(n => G.marks[n]).sort((a,b) => G.marks[a][0]-G.marks[b][0]);
+    if (e.code==='ArrowLeft' || e.code==='KeyA' || e.code==='Digit1') tryAct('pick', xs[0]);
+    if (e.code==='ArrowRight' || e.code==='KeyD' || e.code==='Digit2') tryAct('pick', xs[xs.length-1]);
+  }
+});
+function controlAdv(dt) {                              // drag the stick (or WASD) to look around
+  const dx = (advPress && advPress.moved ? advPress.dx : 0) + (keys.KeyD?1:0) - (keys.KeyA?1:0);
+  const dy = (advPress && advPress.moved ? advPress.dy : 0) + (keys.KeyS?1:0) - (keys.KeyW?1:0);
+  if (dx || dy) { G.pan[0] = clamp(G.pan[0]-dx*22*dt, -30, 30); G.pan[1] = clamp(G.pan[1]-dy*22*dt, -30, 30); }
+  else if (!advPress) { G.pan[0] *= Math.exp(-2*dt); G.pan[1] *= Math.exp(-2*dt); }
+}
+
+/* -------- online -------- */
+function advNet() {
+  if (isHost) sendAll({t:'adv', seed:G.seed, time:G.t, over:G.over, winner:G.winner, wins, humans:roster.map(r=>r.human), names:roster.map(r=>r.name), A:G.A, events:G.events});
+}
+function receiveAdv(m) {
+  if (G.game!=='adv') return;
+  Object.assign(G, {t:m.time, over:m.over, winner:m.winner, A:m.A, events:m.events});
+  wins = m.wins;
+  roster.forEach((r,i) => { r.human = m.humans[i]; r.name = m.names[i]; });
+}
+function clientAdv(dt) {
+  const A = G.A;
+  if (A.phase==='walk') { const p = A.pl[current(A)]; if (p.down<=0) p.k = Math.min(1, p.k+dt/AD.step); }
+}
+
+/* -------- drawing -------- */
+function drawDie(cx, cy, s, value, color, rolling, time, dim) {
+  const c = rgb(color), tone = k => `rgb(${c.map(v => Math.min(255, v*255*k)|0).join()})`, w = rolling ? Math.sin(time*13)*.16 : 0, h = s/2, dp = s*.28;
+  g2.save(); g2.translate(cx, cy + (rolling ? Math.sin(time*9)*s*.08 : 0)); g2.rotate(w); g2.globalAlpha = dim ? .55 : 1;
+  const face = (pts, fill) => { g2.beginPath(); pts.forEach(([x,y],k) => k ? g2.lineTo(x,y) : g2.moveTo(x,y)); g2.closePath(); g2.fillStyle = fill; g2.fill(); g2.lineWidth = 3*dpr; g2.strokeStyle = tone(.45); g2.stroke(); };
+  face([[-h,-h],[-h+dp,-h-dp],[h+dp,-h-dp],[h,-h]], tone(1.2));
+  face([[h,-h],[h+dp,-h-dp],[h+dp,h-dp],[h,h]], tone(.7));
+  face([[-h,-h],[h,-h],[h,h],[-h,h]], tone(1));
+  g2.font = `900 ${s*.62}px system-ui`; g2.textAlign = 'center'; g2.textBaseline = 'middle'; g2.lineWidth = s*.09; g2.strokeStyle = '#1b1030'; g2.lineJoin = 'round';
+  g2.strokeText(value, 0, s*.03); g2.fillStyle = '#fff'; g2.fillText(value, 0, s*.03);
+  g2.restore();
+}
+function drawChest(x, z, open, time) {
+  const face = Math.atan2(-x,-z)+Math.PI, root = T(x,0,z,1.25,1.25,1.25,Math.PI);
+  const d = (sh,m,c,e=.25) => drawBuf(UNIT[sh], mul(root,m), c, e), blue=[.25,.65,.95], gold=[1,.8,.2];
+  d('box',T(0,.5,0,1.7,.9,1.1),blue); for (const sx of [-.8,0,.8]) d('box',T(sx,.5,0,.18,.96,1.18),gold,.45);
+  const lid = mul(T(0,.95,-.55,1,1,1,0,-open*1.9), T(0,.2,.55));
+  drawBuf(UNIT.box, mul(root, mul(lid, T(0,0,0,1.74,.42,1.14))), blue, .25);
+  for (const sx of [-.8,0,.8]) drawBuf(UNIT.box, mul(root, mul(lid, T(sx,0,0,.2,.46,1.2))), gold, .45);
+  d('box',T(0,.85,.6,.3,.34,.1),gold,.6);
+  if (open>.5) {                                       // the trophy rises out
+    const y = 1.4+Math.min(1,(open-.5)*2)*1.4, t = mul(T(x,y,z,1,1,1,time*2), T(0,0,0));
+    const q = (sh,m) => drawBuf(UNIT[sh], mul(t,m), gold, .7);
+    q('cyl',T(0,.35,0,.45,.55,.45)); q('ball',T(0,.08,0,.45,.3,.45)); q('cyl',T(0,-.25,0,.12,.35,.12)); q('box',T(0,-.48,0,.7,.16,.7)); for (const s of [-1,1]) { q('box',T(s*.56,.45,0,.28,.1,.1)); q('box',T(s*.68,.28,0,.1,.38,.1)); }
+  }
+}
+function renderAdv(time, dt) {
+  const A = G.A, i = current(A), N = BOARD.nodes;
+  gl.viewport(0,0,cv.width,cv.height); g2.clearRect(0,0,fx.width,fx.height);
+  const sky = [.52,.82,.98];
+  gl.clearColor(...sky,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.useProgram(main.p);
+  // what the camera looks at
+  const chestXZ = BOARD.chestAt[A.chest];
+  let goal = posOf(A, i), high = 14, back = 10;
+  if (A.phase==='open' || A.phase==='order') goal = posOf(A, mySlot);
+  if (A.phase==='chest' || A.phase==='new_chest' || A.phase==='chest_open') { goal = chestXZ; high = 11; back = 9; }
+  if (G.overview || A.phase==='mgIntro' || A.phase==='ranks' || A.phase==='mg') { goal = [0,-1]; high = 60; back = 30; }
+  else goal = [goal[0]+G.pan[0], goal[1]+G.pan[1]];
+  const want = [goal[0], high, goal[1]-back];
+  if (!G.cam) G.cam = want.slice();
+  const k = 1-Math.exp(-3.2*dt); G.cam = G.cam.map((v,n) => v+(want[n]-v)*k);
+  const eye = G.cam, cam = viewProj(eye, 0, -Math.atan2(high, back)*1.0, cv.width/cv.height);
+  gl.uniformMatrix4fv(main.u('uVP'), false, cam.m);
+  gl.uniform3fv(main.u('uAmb'), [.63,.64,.66]); gl.uniform3fv(main.u('uSun'), [.5,.46,.36]); gl.uniform3fv(main.u('uSunDir'), [.35,.85,.4]);
+  gl.uniform3fv(main.u('uFog'), sky); gl.uniform1f(main.u('uFogK'), .004); gl.uniform3fv(main.u('uEye'), eye);
+  setLights(new Float32Array(40), new Float32Array(30), new Float32Array(16), new Float32Array(12));
+  drawBuf(map.mesh, T(0,0,0));
+  const soft = [], glows = [];
+  for (const [n,owner] of Object.entries(A.traps)) { const s = N[n], col = COLORS[roster[owner].color]; teamRing(s.x, .25, s.z, col, 1.3, .13); billboard(glows, cam, s.x,.4,s.z, 1.5, 7, rgb(col), .45+.2*Math.sin(time*5)); }
+  for (const [n,at] of Object.entries(A.lit)) { const a = 1-(G.t-at)/.9, s = N[n]; if (a>0) { billboard(glows, cam, s.x,.35,s.z, 1.9, 7, [1,1,.85], a); teamRing(s.x,.24,s.z,'#ffffff',1.15+(1-a)*.5,.1); } }
+  const open = A.phase==='chest_open' ? clamp((G.t-A.openAt)/1.6, 0, 1) : A.phase==='won' ? 1 : 0;
+  drawChest(chestXZ[0], chestXZ[1], open, time);
+  billboard(glows, cam, chestXZ[0],1.2,chestXZ[1], 2.2, 7, [1,.85,.3], .35+.15*Math.sin(time*4));
+  { const t = N[BOARD.chests[A.chest]]; teamRing(t.x,.26,t.z,'#ffe14a',1.35+Math.sin(time*5)*.1,.12); }
+  for (const s of [-1,1]) {                              // ghosts by the graveyard
+    const [x,z] = polar(180,26.5); ghost(x+s*2.6, z+1.3+Math.sin(time*1.4+s)*.4, Math.PI-s*.5, [.75,.95,.85], time+s, .7, .8);
+  }
+  for (let b=0;b<6;b++) {                                // birds
+    const a = time*(.13+b*.012)+b*1.9, r = 13+b*3.4, x = Math.sin(a)*r, z = Math.cos(a)*r, y = 7.5+b%3, root = T(x,y,z,1,1,1,a+Math.PI/2), flap = Math.sin(time*8+b)*.6;
+    drawBuf(UNIT.ball, mul(root,T(0,0,0,.16,.14,.42)), [.97,.97,.98], .3);
+    for (const s of [-1,1]) drawBuf(UNIT.box, mul(root, mul(T(0,0,0,1,1,1,0,0,s*flap), T(s*.45,0,0,.8,.05,.26))), [.97,.97,.98], .3);
+  }
+  for (const [d,r,c] of [[70,43,'#ff5a4a'],[200,45,'#ffd21f'],[310,42,'#3aa0ff']]) { const [x,z] = polar(d+time*1.2, r); drawBoatModel(T(x, wave(x,z,time)-.6, z, 1.8,1.8,1.8, -(d+time*1.2)*Math.PI/180+Math.PI/2), c, time*3+d, false); }
+  if (Math.random()<dt*14) parts.push({x:(Math.random()-.5)*1.6, y:7.6, z:(Math.random()-.5)*1.6, vx:.5+Math.random()*.5, vy:1.4+Math.random(), vz:0, tile:7, col:Math.random()<.25?[1,.5,.15]:[.45,.43,.45], life:2.6, size:.6});
+  const where = [0,1,2,3].map(k => posOf(A,k));
+  A.pl.forEach((p,k) => {
+    const [x,z] = where[k], a = N[p.from], b = N[p.node];
+    const moving = A.phase==='walk' && k===i && p.down<=0 && p.k<1;
+    let yaw = Math.PI;
+    if (moving) yaw = Math.atan2(b.x-a.x, b.z-a.z);
+    const hop = moving ? Math.sin(p.k*Math.PI)*.7 : 0, y = .2+hop;
+    let base = null;
+    if (p.down>0 || p.dead>0) base = mul(T(x,.34,z,1.2,1.2,1.2,yaw+1), mul(T(0,0,0,1,1,1,0,-Math.PI/2), T(0,-.6,0,1,1,.6)));
+    else if (p.punch>0) base = T(x+Math.sin(yaw)*.25,y,z+Math.cos(yaw)*.25,1.2,1.2,1.2,yaw);
+    const root = base || T(x,y,z,1.2,1.2,1.2,yaw);
+    figure(x, z, yaw, roster[k], time*11, moving?1:0, false, root);
+    if (p.punch>0) { drawBuf(UNIT.cyl, mul(root,T(.22,1.05,.4,.08,.7,.08,0,Math.PI/2)), rgb(COLORS[roster[k].color]), .2); drawBuf(UNIT.ball, mul(root,T(.22,1.05,.85,.19,.19,.19)), rgb(COLORS[roster[k].color]), .4); billboard(glows, cam, x+Math.sin(yaw)*1.2, 1.4, z+Math.cos(yaw)*1.2, .6, 0, [1,.9,.3], 1); }
+    teamRing(x, .24, z, COLORS[roster[k].color], .55, .06);
+    if (moving && roster[k].trail && Math.random()<dt*22) { const [tile,col] = trailStyle(k); parts.push({x:x+(Math.random()-.5)*.5, y:.5+Math.random()*.5, z:z+(Math.random()-.5)*.5, tile, col, life:.9}); }
+  });
+  for (let n=parts.length-1;n>=0;n--) {
+    const q = parts[n]; q.life -= dt;
+    if (q.life<=0) { parts.splice(n,1); continue; }
+    q.x += (q.vx||0)*dt; q.y += (q.vy||0)*dt; q.z += (q.vz||0)*dt; if (q.g) q.vy -= q.g*dt;
+    if (q.size) billboard(soft, cam, q.x,q.y,q.z, q.size, q.tile, q.col, Math.min(.8,q.life*.8));
+    else billboard(soft, cam, q.x,q.y,q.z, .1+.14*q.life, q.tile, q.col, Math.min(1,q.life*1.6));
+  }
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  drawOcean(time, .95, -.55, 168, 4);                 // sits below the beach
+  gl.depthMask(false);
+  drawQuads(soft, false, cam.m); drawQuads(glows, true, cam.m);
+  gl.depthMask(true);
+  advOverlay(cam, time, where);
+}
+function advOverlay(cam, time, where) {
+  const A = G.A, i = current(A), w = fx.width, h = fx.height, small = Math.min(w,h);
+  const label = (text, x, y, size, color='#fff') => { g2.font = `900 ${size}px system-ui`; g2.textAlign = 'center'; g2.textBaseline = 'middle'; g2.lineJoin = 'round'; g2.lineWidth = size*.18; g2.strokeStyle = 'rgba(0,0,0,.8)'; g2.strokeText(text,x,y); g2.fillStyle = color; g2.fillText(text,x,y); };
+  where.forEach(([x,z],k) => { const s = screenPos(cam, x, A.pl[k].down>0 ? 1.3 : 2.9, z); if (s && !['open','order','ranks','mgIntro'].includes(A.phase)) label(roster[k].name+(k===mySlot&&roster[k].name!=='You'?' (you)':''), s[0], s[1], 12*dpr, COLORS[roster[k].color]); });
+  const col = k => COLORS[roster[k].color];
+  G.marks = {};
+  if (A.phase==='open' || A.phase==='order') {           // everybody rolls to decide the order
+    g2.fillStyle = 'rgba(20,10,70,.5)'; g2.fillRect(0,0,w,h);
+    const s = small*.17, places = [[.3,.3],[.7,.3],[.3,.68],[.7,.68]];
+    const order = [0,1,2,3].slice().sort((a,b) => A.die[b]-A.die[a]);
+    for (let k=0;k<4;k++) {
+      const [px,py] = places[k], rolling = !A.die[k];
+      drawDie(px*w, py*h, s, rolling ? 1+((time*14+k*3)%10|0) : A.die[k], col(k), rolling, time+k, false);
+      label(roster[k].name + (k===mySlot&&roster[k].name!=='You'?' (you)':''), px*w, py*h+s*.85, 15*dpr, col(k));
+      if (A.phase==='order') label(['1st','2nd','3rd','4th'][order.indexOf(k)], px*w, py*h-s, 20*dpr, '#ffe14a');
+    }
+    label(A.phase==='order' ? 'Turn order' : A.die[mySlot] ? 'Waiting for the others…' : 'Tap to stop your dice', w/2, h*.5, 22*dpr);
+  } else if (A.phase==='roll' || A.phase==='reveal') {
+    const s = small*.19, rolling = !A.rolled;
+    drawDie(w/2, h*.32, s, rolling ? 1+((time*14)%10|0) : A.die[i], col(i), rolling, time, false);
+    label(rolling ? (i===mySlot ? 'Your turn: tap to stop the dice' : roster[i].name+' is rolling…') : (i===mySlot && roster[i].name==='You' ? 'You move ' : roster[i].name+' moves ')+A.die[i], w/2, h*.32+s, 19*dpr, col(i));
+  } else if (A.phase==='walk' || A.phase==='choose') {
+    const s = screenPos(cam, where[i][0], 4, where[i][1]);
+    if (s) drawDie(s[0], s[1]-10*dpr, 30*dpr, A.steps, col(i), false, time, false);
+  }
+  if (A.phase==='choose') {
+    const here = BOARD.nodes[A.pl[i].node];
+    for (const n of A.choices) {
+      const m = BOARD.nodes[n], s = screenPos(cam, m.x, .6, m.z), f = screenPos(cam, here.x, .6, here.z); if (!s || !f) continue;
+      const a = Math.atan2(s[1]-f[1], s[0]-f[0]), cx = f[0]+Math.cos(a)*90*dpr, cy = f[1]+Math.sin(a)*90*dpr;
+      G.marks[n] = [cx,cy];
+      g2.save(); g2.translate(cx,cy); g2.fillStyle = i===mySlot ? col(i) : 'rgba(0,0,0,.55)'; g2.strokeStyle = '#fff'; g2.lineWidth = 3*dpr;
+      g2.beginPath(); g2.arc(0,0,(30+Math.sin(time*7)*2)*dpr,0,7); g2.fill(); g2.stroke(); g2.rotate(a);
+      g2.fillStyle = '#fff'; g2.beginPath(); g2.moveTo(18*dpr,0); g2.lineTo(-2*dpr,-15*dpr); g2.lineTo(-2*dpr,-6*dpr); g2.lineTo(-16*dpr,-6*dpr); g2.lineTo(-16*dpr,6*dpr); g2.lineTo(-2*dpr,6*dpr); g2.lineTo(-2*dpr,15*dpr); g2.closePath(); g2.fill(); g2.restore();
+    }
+    label(i===mySlot ? 'Choose your way' : roster[i].name+' is choosing…', w/2, h*.24, 20*dpr, col(i));
+  }
+  if (A.phase==='chest') label('The chest is here! It needs 50 keys.', w/2, h*.2, 21*dpr, '#ffe14a');
+  if (A.phase==='new_chest') label('A new chest appeared!', w/2, h*.2, 22*dpr, '#ffe14a');
+  if (A.msg && ['effect','chest_open','walk','reveal'].includes(A.phase)) label(roster[A.msg.who].name+' '+A.msg.text, w/2, h*.78, 19*dpr, col(A.msg.who));
+  if (A.phase==='mgIntro') { g2.fillStyle = 'rgba(20,10,60,.55)'; g2.fillRect(0,0,w,h); label('MINIGAME TIME!', w/2, h*.38, 40*dpr, '#ffe14a'); label(A.mini.name, w/2, h*.52, 30*dpr); label('Your place decides your turn and your keys', w/2, h*.63, 15*dpr); }
+  if (A.phase==='ranks') {
+    g2.fillStyle = 'rgba(20,10,60,.65)'; g2.fillRect(0,0,w,h);
+    label('New turn order', w/2, h*.2, 30*dpr, '#ffe14a');
+    A.ranks.forEach((k,n) => label(`${['1st','2nd','3rd','4th'][n]}   ${roster[k].name}   +${AD.reward[n]} keys`, w/2, h*(.36+n*.12), 22*dpr, col(k)));
+  }
+  if (A.phase==='won') label((A.winner===mySlot && roster[A.winner].name==='You' ? 'You win' : roster[A.winner].name+' wins')+' the adventure!', w/2, h*.24, 28*dpr, col(A.winner));
+  // round joystick home: tap to punch
+  g2.textBaseline = 'alphabetic';
+}
+
+/* -------- sound and HUD -------- */
+function advEvents() {
+  if (G.game!=='adv') return;                          // a minigame may have just started
+  for (const [n,type,x,z] of G.events) {
+    if (n<=G.heard) continue;
+    G.heard = n; play(type);
+    const burst = (count, col, up, size) => { for (let k=0;k<count;k++) parts.push({x, y:.8, z, vx:(Math.random()-.5)*6, vy:Math.random()*up, vz:(Math.random()-.5)*6, g:9, tile:size?7:0, col, life:.5+Math.random()*.4, size}); };
+    if (type==='explosion') { burst(22,[1,.55,.1],8,.4); burst(10,[.25,.25,.25],6,.5); }
+    if (type==='keys') burst(12,[1,.82,.15],6,0);
+    if (type==='chest_open') burst(30,[1,.9,.3],9,0);
+    if (type==='punch') burst(8,[1,1,1],4,0);
+    if (type==='player_dead') burst(20,[.4,.4,.45],3,.4);
+  }
+}
+function advSound() {
+  const on = G && G.game==='adv' && mode==='game' && !paused && !G.over;
+  const rolling = on && (G.A.phase==='open' ? G.A.die.some(v => !v) : G.A.phase==='roll' && !G.A.rolled);
+  if (rolling) { if (!busy('dice_roll')) play('dice_roll', true, .6); } else stop('dice_roll');
+  if (!on) return;
+  if (!busy('ocean')) play('ocean', true, .35);
+  if (!G.gull || G.t>G.gull) { if (!busy('seagull')) play('seagull', false, .5); G.gull = G.t+6+Math.random()*9; }
+}
+function advHud() {
+  const A = G.A, i = current(A);
+  if ($('banner').textContent) $('banner').textContent = '';
+  $('tint').style.boxShadow = '';
+  const key = JSON.stringify([A.goal, A.phase==='open' ? -1 : i, roster.map((r,k) => [r.name,r.color,A.pl[k].hp,A.pl[k].keys,A.pl[k].trophies])]);
+  if (key!==hudText) {
+    hudText = key; $('top').textContent = '';
+    const head = document.createElement('div'); head.textContent = `🏆 First to ${A.goal} · chest ${AD.cost} 🔑`; $('top').appendChild(head);
+    roster.forEach((r,k) => {
+      const p = A.pl[k], d = document.createElement('div');
+      d.textContent = `${A.phase!=='open' && k===i ? '▶ ' : ''}${r.name}  ${'❤'.repeat(p.hp)}${'♡'.repeat(AD.hp-p.hp)}  🔑${p.keys}  🏆${p.trophies}`;
+      d.style.cssText = `color:${COLORS[r.color]};background:#0008;border-left:5px solid ${COLORS[r.color]};border-radius:6px;padding:2px 7px`;
+      $('top').appendChild(d);
+    });
+  }
+  const touch = matchMedia('(pointer:coarse)').matches;
+  $('hint').textContent = A.round===1 ? (touch ? 'Tap the stick: punch · Drag it: look around · 🗺 whole island' : 'F: punch · WASD: look around · M: whole island · Space: stop dice') : '';
+  const home = joyHome(); Object.assign($('joy').style, {display: ['ranks','mgIntro','won','open','order'].includes(A.phase) ? 'none' : 'block', left:home.x-65+'px', top:home.y-65+'px'});
+  if (G.over && !overShown) { overShown = true; play('win'); setTimeout(() => { if (mode==='game' && G.over) showResult(); }, 3500); }
 }
 
 /* ================= Main loop ================= */
@@ -3921,6 +4483,7 @@ function frame(now) {
       else if (G.game==='race') updateRace(dt);
       else if (G.game==='boat') { if (isClient) clientBoat(dt); else simulate(dt); boatEvents(); }
       else if (G.game==='blast') { if (isClient) clientBlast(dt); else simulate(dt); blastEvents(); }
+      else if (G.game==='adv') { if (isClient) clientAdv(dt); else simulate(dt); advEvents(); }
       else if (G.game==='tank') {
         if (isClient) clientTank(dt); else simulate(dt);
         tankEvents();
@@ -3946,6 +4509,7 @@ function frame(now) {
   soccerSound();
   boatSound();
   blastSound();
+  advSound();
   requestAnimationFrame(frame);
 }
 drawLobby();
